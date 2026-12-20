@@ -7,11 +7,16 @@ import org.firstinspires.ftc.teamcode.trajectorysequence.sequencesegment.Sequenc
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * Represents a sequence of motion segments (trajectories, turns, waits) for Road Runner.
+ */
 public class TrajectorySequence {
     private final List<SequenceSegment> sequenceList;
 
     public TrajectorySequence(List<SequenceSegment> sequenceList) {
-        if (sequenceList.size() == 0) throw new EmptySequenceException();
+        if (sequenceList == null || sequenceList.isEmpty()) {
+            throw new EmptySequenceException();
+        }
 
         this.sequenceList = Collections.unmodifiableList(sequenceList);
     }
@@ -40,5 +45,13 @@ public class TrajectorySequence {
 
     public int size() {
         return sequenceList.size();
+    }
+
+    public boolean isEmpty() {
+        return sequenceList.isEmpty();
+    }
+
+    public List<SequenceSegment> getSequenceList() {
+        return sequenceList;
     }
 }

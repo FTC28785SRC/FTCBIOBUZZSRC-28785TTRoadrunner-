@@ -223,9 +223,13 @@ public class SampleMecanumDrive extends MecanumDrive {
     }
 
     public void setPIDFCoefficients(DcMotor.RunMode runMode, PIDFCoefficients coefficients) {
+        double voltage = (batteryVoltageSensor != null) ? batteryVoltageSensor.getVoltage() : 12.0;
+        if (voltage <= 0) {
+            voltage = 12.0;
+        }
         PIDFCoefficients compensatedCoefficients = new PIDFCoefficients(
                 coefficients.p, coefficients.i, coefficients.d,
-                coefficients.f * 12 / batteryVoltageSensor.getVoltage()
+                coefficients.f * 12.0 / voltage
         );
 
         for (DcMotorEx motor : motors) {
