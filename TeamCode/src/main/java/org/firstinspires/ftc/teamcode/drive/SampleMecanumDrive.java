@@ -24,6 +24,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.hardware.configuration.typecontainers.MotorConfigurationType;
 
@@ -70,8 +71,10 @@ public class SampleMecanumDrive extends MecanumDrive {
 
     private TrajectoryFollower follower;
 
-    private DcMotorEx leftFront, leftRear, rightRear, rightFront;
-    private List<DcMotorEx> motors;
+    public DcMotorEx leftFront, leftRear, rightRear, rightFront, intakeMotor, TurretMotor;
+    public Servo degreeTurretServo;
+    public List<DcMotorEx> motors;
+
 
     private IMU imu;
     private VoltageSensor batteryVoltageSensor;
@@ -105,6 +108,11 @@ public class SampleMecanumDrive extends MecanumDrive {
         rightFront = hardwareMap.get(DcMotorEx.class, "rightFront");
 
         motors = Arrays.asList(leftFront, leftRear, rightRear, rightFront);
+
+        intakeMotor = hardwareMap.get(DcMotorEx.class, "intake");
+        TurretMotor = hardwareMap.get(DcMotorEx.class, "Turret");
+        degreeTurretServo = hardwareMap.get(Servo.class, "claw");
+
 
         for (DcMotorEx motor : motors) {
             MotorConfigurationType motorConfigurationType = motor.getMotorType().clone();
