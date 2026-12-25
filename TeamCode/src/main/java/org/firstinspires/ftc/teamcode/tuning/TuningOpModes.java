@@ -287,6 +287,7 @@ public final class TuningOpModes {
             throw new RuntimeException();
         }
 
+        AngularRampLogger.POWER_MAX = 0.5;
         manager.register(metaForClass(AngularRampLogger.class), new AngularRampLogger(dvf));
         manager.register(metaForClass(ForwardPushTest.class), new ForwardPushTest(dvf));
         manager.register(metaForClass(ForwardRampLogger.class), new ForwardRampLogger(dvf));

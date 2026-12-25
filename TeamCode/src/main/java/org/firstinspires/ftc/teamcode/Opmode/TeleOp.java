@@ -24,9 +24,9 @@ public class TeleOp extends LinearOpMode {
         while (opModeIsActive() && !isStopRequested()) {
             // Lấy giá trị từ tay cầm (Gamepad 1) cho chuyển động đa hướng Mecanum:
             // - left_stick_y: Tiến / Lùi (đảo dấu vì gạt lên là -1)
-            // - left_stick_x: Sang trái / Sang phải (Strafe)
+            // - left_stick_x: Trái / Phải (đảo dấu vì trong RoadRunner +y là sang trái)
             double axial   = -gamepad1.left_stick_y;
-            double lateral =  gamepad1.left_stick_x;
+            double lateral = -gamepad1.left_stick_x;
 
             // Xoay robot: Kết hợp giữa cần phải (right_stick_x) VÀ nút R1 / L1
             // - R1: Xoay sang phải
@@ -39,38 +39,21 @@ public class TeleOp extends LinearOpMode {
             }
 
             // Gửi lệnh di chuyển đa hướng tới MecanumDrive
+            // (MecanumDrive.setDrivePowers tự động áp dụng PARAMS.drivePowerScale = 0.8)
             PoseVelocity2d powers = new PoseVelocity2d(
                     new Vector2d(axial, lateral),
                     yaw
             );
             drive.setDrivePowers(powers);
 
-            // Tính toán công suất từng bánh theo mô hình Mecanum Kinematics để hiển thị trực quan lên telemetry
-            // Giúp kiểm tra trực tiếp motor nào đang hoạt động và xác định chính xác cổng cắm motor:
-            double r = Math.hypot(lateral, axial);
-            double robotAngle = Math.atan2(axial, lateral) - Math.PI / 4;
-
-            double lf = r * Math.cos(robotAngle) + yaw;
-            double rf = r * Math.sin(robotAngle) - yaw;
-            double lb = r * Math.sin(robotAngle) + yaw;
-            double rb = r * Math.cos(robotAngle) - yaw;
-
-            // Chuẩn hóa công suất nếu vượt quá 1.0
-            double max = Math.max(Math.max(Math.abs(lf), Math.abs(rf)),
-                                  Math.max(Math.abs(lb), Math.abs(rb)));
-            if (max > 1.0) {
-                lf /= max;
-                rf /= max;
-                lb /= max;
-                rb /= max;
-            }
-
-            // Hiển thị trạng thái hoạt động của từng bánh lên Driver Station để hỗ trợ cắm đúng motor
+            // Hiển thị công suất thực tế đã gửi tới từng motor từ MecanumDrive
+            double scale = Math.max(0.0, Math.min(1.0, MecanumDrive.PARAMS.drivePowerScale));
             telemetry.addData("=== KIEM TRA CONG CAM MOTOR ===", "");
-            telemetry.addData("1. Banh Trai Truoc (leftFront)", "%.2f", lf);
-            telemetry.addData("2. Banh Trai Sau  (leftBack)",  "%.2f", lb);
-            telemetry.addData("3. Banh Phai Truoc(rightFront)", "%.2f", rf);
-            telemetry.addData("4. Banh Phai Sau  (rightBack)", "%.2f", rb);
+            telemetry.addData("Gioi han toc do (MecanumDrive)", "%.0f%%", scale * 100);
+            telemetry.addData("1. Banh Trai Truoc (leftFront)", "%.2f", drive.leftFront.getPower());
+            telemetry.addData("2. Banh Trai Sau  (leftBack)",  "%.2f", drive.leftBack.getPower());
+            telemetry.addData("3. Banh Phai Truoc(rightFront)", "%.2f", drive.rightFront.getPower());
+            telemetry.addData("4. Banh Phai Sau  (rightBack)", "%.2f", drive.rightBack.getPower());
             telemetry.addData("--------------------------------", "");
             telemetry.addData("Dieu khien xoay:", "Right Stick X hoac giu L1 (Trai) / R1 (Phai)");
             telemetry.update();

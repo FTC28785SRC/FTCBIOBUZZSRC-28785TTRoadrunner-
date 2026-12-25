@@ -60,20 +60,23 @@ public final class MecanumDrive {
         public RevHubOrientationOnRobot.LogoFacingDirection logoFacingDirection =
                 RevHubOrientationOnRobot.LogoFacingDirection.UP;
         public RevHubOrientationOnRobot.UsbFacingDirection usbFacingDirection =
-                RevHubOrientationOnRobot.UsbFacingDirection.FORWARD;
+                RevHubOrientationOnRobot.UsbFacingDirection.LEFT;
 
         // drive model parameters
-        public double inPerTick = 1;
-        public double lateralInPerTick = inPerTick;
-        public double trackWidthTicks = 0;
+        public double inPerTick = 0.045795;
+        public double lateralInPerTick = 0.045795;
+        public double trackWidthTicks = 820.9124534858705;
 
         // feedforward parameters (in tick units)
-        public double kS = 0;
-        public double kV = 0;
+        public double kS = 2.116581578224718;
+        public double kV = 0.004487071444954224;
         public double kA = 0;
 
+        // hệ số công suất motor cho TeleOp / setDrivePowers (0.8 = giảm 20% để hạn chế sụt pin)
+        public double drivePowerScale = 0.8;
+
         // path profile parameters (in inches)
-        public double maxWheelVel = 30;
+        public double maxWheelVel = 24;
         public double minProfileAccel = -30;
         public double maxProfileAccel = 50;
 
@@ -138,7 +141,8 @@ public final class MecanumDrive {
             imu = lazyImu.get();
 
             // TODO: reverse encoders if needed
-            //   leftFront.setDirection(DcMotorSimple.Direction.REVERSE);
+            leftFront.setDirection(DcMotorSimple.Direction.REVERSE);
+            leftBack.setDirection(DcMotorSimple.Direction.REVERSE);
 
             this.pose = pose;
         }
@@ -235,9 +239,12 @@ public final class MecanumDrive {
         rightBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
-        // TODO: reverse motor directions if needed
-        //   leftFront.setDirection(DcMotorSimple.Direction.REVERSE);
-
+        // Đảo chiều cặp motor bên phải để khớp hệ tọa độ RoadRunner (+x tiến, +y trái, +yaw quay trái)
+        // (Nếu bấm tiến mà robot đi lùi thì bỏ REVERSE bên phải và chuyển sang đảo leftFront, leftBack)
+        // rightFront.setDirection(DcMotorSimple.Direction.REVERSE);
+        // rightBack.setDirection(DcMotorSimple.Direction.REVERSE);
+        leftFront.setDirection(DcMotorEx.Direction.REVERSE);
+        leftBack.setDirection(DcMotorEx.Direction.REVERSE);
         // TODO: make sure your config has an IMU with this name (can be BNO or BHI)
         //   see https://ftc-docs.firstinspires.org/en/latest/hardware_and_software_configuration/configuring/index.html
         lazyImu = new LazyHardwareMapImu(hardwareMap, "imu", new RevHubOrientationOnRobot(
@@ -255,14 +262,15 @@ public final class MecanumDrive {
                 PoseVelocity2dDual.constant(powers, 1));
 
         double maxPowerMag = 1;
-        for (DualNum<Time> power : wheelVels.all()) { 
-            maxPowerMag = Math.max(maxPowerMag, power.value());
+        for (DualNum<Time> power : wheelVels.all()) {
+            maxPowerMag = Math.max(maxPowerMag, Math.abs(power.value()));
         }
 
-        leftFront.setPower(wheelVels.leftFront.get(0) / maxPowerMag);
-        leftBack.setPower(wheelVels.leftBack.get(0) / maxPowerMag);
-        rightBack.setPower(wheelVels.rightBack.get(0) / maxPowerMag);
-        rightFront.setPower(wheelVels.rightFront.get(0) / maxPowerMag);
+        double scale = Math.max(0.0, Math.min(1.0, PARAMS.drivePowerScale));
+        leftFront.setPower((wheelVels.leftFront.get(0) / maxPowerMag) * scale);
+        leftBack.setPower((wheelVels.leftBack.get(0) / maxPowerMag) * scale);
+        rightBack.setPower((wheelVels.rightBack.get(0) / maxPowerMag) * scale);
+        rightFront.setPower((wheelVels.rightFront.get(0) / maxPowerMag) * scale);
     }
 
     public final class FollowTrajectoryAction implements Action {
