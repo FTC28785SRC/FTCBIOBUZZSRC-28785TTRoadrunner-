@@ -107,6 +107,7 @@ public class testIMU extends LinearOpMode {
             telemetry.addData("Xoay tay / Gamepad", "Right Stick X hoac L1 (Trai) / R1 (Phai)");
             telemetry.addData("Reset Yaw ve 0", "Bam A hoac Dpad Down");
             telemetry.update();
+            telemetry.addData();
         }
 
         drive.setDrivePowers(new PoseVelocity2d(new Vector2d(0.0, 0.0), 0.0));
