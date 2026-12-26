@@ -3,42 +3,50 @@ package org.firstinspires.ftc.teamcode;
 import android.util.Size;
 
 import com.acmerobotics.dashboard.config.Config;
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 
 import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
+import org.firstinspires.ftc.teamcode.hive.AprilTagConfig;
+import org.firstinspires.ftc.teamcode.hive.UpsideDownFlipProcessor;
 import org.firstinspires.ftc.vision.VisionPortal;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 
 import java.util.List;
+import java.util.Set;
 
 /**
- * Driver test OpMode for an AprilTag-tracking positional-servo turret.
+ * Driver TeleOp for a low-speed, encoder-limited (±270 deg) AprilTag tracking turret with a
+ * turret-mounted USB webcam.
  *
- * <p>This OpMode assumes the webcam is rigidly mounted to the turret, so rotating the turret
- * changes {@link AprilTagDetection#ftcPose} bearing. With a chassis-mounted camera, use an
- * absolute turret-angle calculation instead; repeatedly applying the camera bearing would run
- * the turret into a software limit.
+ * <p>Controls:
+ * <ul>
+ *   <li><b>Y</b>: Calibrate physical forward as 0 deg (once per run; motion stays locked until
+ *       calibrated). Pressing Y again later cancels auto-align and holds current heading.</li>
+ *   <li><b>A</b>: Toggle AprilTag auto-align ON/OFF.</li>
+ *   <li><b>X</b>: Cancel auto-align and unwind back to 0 deg (home).</li>
+ *   <li><b>Right Stick X</b>: Low-speed manual override (cancels auto-align while held and holds
+ *       position when released).</li>
+ * </ul>
  *
- * <p>Controls: A toggles auto-align, right stick X manually moves the turret while held, and X
- * commands the safe home position. With auto-align enabled, losing the target holds the last
- * command rather than searching blindly.
+ * <p>Requires the webcam to be rigidly mounted on the turret so rotating the turret reduces
+ * {@code ftcPose.bearing} toward zero. Uses MJPEG at 640x480 to match OV9281/Arducam cameras.
  */
 @Config
 @TeleOp(name = "AprilTag Turret Auto Align", group = "Vision")
 public final class TurretAutoAlignOpMode extends LinearOpMode {
-    /** Driver Station configuration name of the camera attached to the turret. */
+    /** Driver Station configuration name of the webcam mounted on the turret. */
     public static String WEBCAM_NAME = "Webcam 1";
 
-    /**
-     * Track this individual tag ID, or leave at -1 to track the closest valid pose.
-     *
-     * <p>SDK 12 reports some game objects as cluster detections; exact-ID selection applies only
-     * to individual tag detections. The default closest-target mode supports either kind.
-     */
+    /** Set true if the webcam is mounted upside down (rotates frames 180 deg before detection). */
+    public static boolean FLIP_UPSIDE_DOWN = false;
+
+    /** Nonnegative ID selects that single AprilTag; -1 selects the closest valid tag or cluster. */
     public static int DESIRED_TAG_ID = -1;
 
     public static int CAMERA_WIDTH = 640;
@@ -49,110 +57,179 @@ public final class TurretAutoAlignOpMode extends LinearOpMode {
 
     @Override
     public void runOpMode() {
-        if (hardwareMap.tryGet(Servo.class, TurretMechanism.SERVO_NAME) == null) {
-            telemetry.addLine("Turret servo not found: '" + TurretMechanism.SERVO_NAME + "'");
-            telemetry.addLine("Add a positional servo with that exact name in the RC configuration.");
+        for (LynxModule module : hardwareMap.getAll(LynxModule.class)) {
+            module.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
+        }
+
+        DcMotorEx motor = hardwareMap.tryGet(DcMotorEx.class, TurretMechanism.MOTOR_NAME);
+        if (motor == null) {
+            telemetry.addData("Missing turret motor", TurretMechanism.MOTOR_NAME);
+            telemetry.addLine("Add an encoder-equipped motor with that exact name in RC config.");
             telemetry.update();
             waitForStart();
             return;
         }
 
-        WebcamName webcam = hardwareMap.tryGet(WebcamName.class, WEBCAM_NAME);
-        if (webcam == null) {
-            telemetry.addLine("Webcam not found: '" + WEBCAM_NAME + "'");
-            telemetry.addLine("Add it to the RC configuration, then match WEBCAM_NAME.");
-            telemetry.update();
-            waitForStart();
-            return;
-        }
-
-        TurretMechanism turret = new TurretMechanism(hardwareMap);
-        AprilTagProcessor aprilTag = new AprilTagProcessor.Builder()
-                .setDrawAxes(false)
-                .setDrawCubeProjection(false)
-                .setDrawTagOutline(true)
-                .setDrawTagID(true)
-                .build();
-        aprilTag.setDecimation(APRIL_TAG_DECIMATION);
-
+        TurretMechanism turret = new TurretMechanism(motor);
         VisionPortal portal = null;
         try {
+            WebcamName webcam = hardwareMap.tryGet(WebcamName.class, WEBCAM_NAME);
+            if (webcam == null) {
+                telemetry.addData("Missing turret webcam", WEBCAM_NAME);
+                List<WebcamName> available = hardwareMap.getAll(WebcamName.class);
+                if (!available.isEmpty()) {
+                    StringBuilder names = new StringBuilder();
+                    for (WebcamName w : available) {
+                        Set<String> cfgNames = hardwareMap.getNamesOf(w);
+                        if (!cfgNames.isEmpty()) {
+                            if (names.length() > 0) {
+                                names.append(", ");
+                            }
+                            names.append(cfgNames.iterator().next());
+                        }
+                    }
+                    if (names.length() > 0) {
+                        telemetry.addData("Configured webcams", names.toString());
+                    }
+                }
+                telemetry.addLine("Update WEBCAM_NAME or check the RC configuration.");
+                telemetry.update();
+                waitForStart();
+                return;
+            }
+
+            AprilTagConfig flipConfig = new AprilTagConfig();
+            flipConfig.flipUpsideDown = FLIP_UPSIDE_DOWN;
+
+            AprilTagProcessor aprilTag = new AprilTagProcessor.Builder()
+                    .setDrawAxes(false)
+                    .setDrawCubeProjection(false)
+                    .setDrawTagOutline(true)
+                    .setDrawTagID(true)
+                    .build();
+            aprilTag.setDecimation(APRIL_TAG_DECIMATION);
+
+            // MJPEG avoids the black-screen issue seen with YUY2 at 640x480 on OV9281 cameras.
+            // Flip processor must run first so detections and preview match upright coordinates.
             portal = new VisionPortal.Builder()
                     .setCamera(webcam)
                     .setCameraResolution(new Size(CAMERA_WIDTH, CAMERA_HEIGHT))
                     .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
                     .enableLiveView(SHOW_CAMERA_PREVIEW)
+                    .addProcessor(new UpsideDownFlipProcessor(flipConfig))
                     .addProcessor(aprilTag)
                     .build();
 
-            telemetry.addLine("Ready: A toggles auto-align; right stick X is manual; X homes.");
-            telemetry.addLine("Verify the camera is mounted on the turret before enabling auto-align.");
+            telemetry.addLine("Place the turret at physical forward (0 deg) before calibrating.");
+            telemetry.addLine("After START: Y calibrates once (required to unlock motion).");
+            telemetry.addLine("A toggles auto-align | X homes to 0 | Right Stick X manual.");
             telemetry.update();
 
             waitForStart();
-
-            boolean autoAlignEnabled = false;
-            boolean previousA = false;
-            boolean previousX = false;
-
-            while (opModeIsActive()) {
-                if (gamepad1.a && !previousA) {
-                    autoAlignEnabled = !autoAlignEnabled;
-                }
-                previousA = gamepad1.a;
-
-                if (gamepad1.x && !previousX) {
-                    turret.home();
-                }
-                previousX = gamepad1.x;
-                previousX = gamepad1.x;
-
-                List<AprilTagDetection> detections = aprilTag.getDetections();
-                AprilTagDetection target = selectTarget(detections);
-
-                double manualInput = gamepad1.right_stick_x;
-                boolean manualOverride = Math.abs(manualInput) > MANUAL_STICK_DEADBAND;
-                if (manualOverride) {
-                    turret.manualControl(manualInput);
-                } else if (autoAlignEnabled && target != null) {
-                    turret.trackBearing(target.ftcPose.bearing);
-                } else if (autoAlignEnabled && target != null) {
-                    turret.trackBearing(target.ftcPose.bearing);
-                } else {
-                    turret.hold();
-                }
-
-                addTelemetry(portal, turret, target, autoAlignEnabled, manualOverride, detections);
-                telemetry.update();
+            if (isStopRequested()) {
+                return;
             }
+            runControls(turret, portal, aprilTag, flipConfig);
         } finally {
-            if (portal != null) {
-                portal.close();
+            try {
+                turret.stop();
+            } finally {
+                if (portal != null) {
+                    portal.close();
+                }
             }
         }
     }
 
-    private static AprilTagDetection selectTarget(List<AprilTagDetection> detections) {
-        if (detections == null) {
-            return null;
-        }
+    private void runControls(
+            TurretMechanism turret,
+            VisionPortal portal,
+            AprilTagProcessor aprilTag,
+            AprilTagConfig flipConfig
+    ) {
+        boolean autoAlign = false;
+        boolean wasManual = false;
+        boolean previousA = gamepad1.a;
+        boolean previousX = gamepad1.x;
+        boolean previousY = gamepad1.y;
+        AprilTagDetection target = null;
+        int detectionCount = 0;
 
+        while (opModeIsActive()) {
+            flipConfig.flipUpsideDown = FLIP_UPSIDE_DOWN;
+
+            boolean a = gamepad1.a;
+            boolean x = gamepad1.x;
+            boolean y = gamepad1.y;
+            boolean togglePressed = a && !previousA;
+            boolean homePressed = x && !previousX;
+            boolean yPressed = y && !previousY;
+            previousA = a;
+            previousX = x;
+            previousY = y;
+
+            double stick = gamepad1.right_stick_x;
+            boolean calibrated = turret.isCalibrated();
+            boolean manual = calibrated && !yPressed && Math.abs(stick) > MANUAL_STICK_DEADBAND;
+
+            if (!calibrated || yPressed || homePressed || manual) {
+                autoAlign = false;
+            } else if (togglePressed) {
+                autoAlign = !autoAlign;
+            }
+
+            // Null means no new frame has finished since the previous loop iteration.
+            List<AprilTagDetection> fresh = aprilTag.getFreshDetections();
+            if (fresh != null) {
+                detectionCount = fresh.size();
+                target = selectTarget(fresh);
+            }
+
+            if (manual) {
+                // Negate right_stick_x to match TeleOp/testIMU convention (+heading = CCW/left).
+                turret.manualControl(-stick);
+            } else {
+                if (yPressed && !calibrated) {
+                    turret.zeroHeadingAtCurrentPosition();
+                } else if (yPressed) {
+                    turret.captureCurrentHeading();
+                } else if (homePressed) {
+                    turret.home();
+                } else if (wasManual || (togglePressed && !autoAlign)) {
+                    turret.captureCurrentHeading();
+                } else if (autoAlign && fresh != null && target != null) {
+                    turret.trackBearing(target.ftcPose.bearing);
+                } else {
+                    turret.hold();
+                }
+                turret.periodic();
+            }
+            wasManual = manual;
+
+            addTelemetry(portal, turret, target, detectionCount, autoAlign, manual);
+            telemetry.update();
+        }
+    }
+
+    private static AprilTagDetection selectTarget(List<AprilTagDetection> detections) {
         AprilTagDetection closest = null;
         double closestRange = Double.POSITIVE_INFINITY;
         for (AprilTagDetection detection : detections) {
             if (detection == null || detection.ftcPose == null) {
                 continue;
             }
-
             if (DESIRED_TAG_ID >= 0
                     && (!(detection instanceof AprilTagSingleDetection)
                     || ((AprilTagSingleDetection) detection).id != DESIRED_TAG_ID)) {
                 continue;
             }
-
-            if (detection.ftcPose.range < closestRange) {
+            double range = detection.ftcPose.range;
+            if (Double.isFinite(detection.ftcPose.bearing)
+                    && Double.isFinite(range)
+                    && range > 0.0
+                    && range < closestRange) {
                 closest = detection;
-                closestRange = detection.ftcPose.range;
+                closestRange = range;
             }
         }
         return closest;
@@ -162,26 +239,47 @@ public final class TurretAutoAlignOpMode extends LinearOpMode {
             VisionPortal portal,
             TurretMechanism turret,
             AprilTagDetection target,
-            boolean autoAlignEnabled,
-            boolean manualOverride,
-            List<AprilTagDetection> detections
+            int detectionCount,
+            boolean autoAlign,
+            boolean manual
     ) {
         telemetry.addData("camera", portal.getCameraState());
         telemetry.addData("fps", "%.1f", portal.getFps());
-        telemetry.addData("detections", detections == null ? 0 : detections.size());
-        telemetry.addData("auto align", autoAlignEnabled ? "ON" : "OFF");
-        telemetry.addData("turret command", "%.3f%s", turret.getCommandedPosition(),
-                turret.isAtSoftLimit() ? " (soft limit)" : "");
+        telemetry.addData("detections (last frame)", detectionCount);
+        telemetry.addData("auto align", autoAlign ? "ON" : "OFF");
+        telemetry.addData("travel limits", "%.0f to %+.0f deg",
+                TurretMechanism.MIN_HEADING_DEGREES, TurretMechanism.MAX_HEADING_DEGREES);
+        telemetry.addData("motor power", "%.2f%s",
+                turret.getCommandedPower(),
+                turret.isCalibrated() && turret.isAtTarget() ? " (at target)" : "");
 
-        if (manualOverride) {
-            telemetry.addLine("Manual override: release right stick X to resume auto-align.");
-        } else if (target == null) {
-            telemetry.addLine(autoAlignEnabled
-                    ? "No valid target: holding last turret command."
-                    : "A toggles auto-align; right stick X moves the turret.");
-        } else {
-            telemetry.addData("target", describeTarget(target));
-            telemetry.addData("bearing", "%.1f deg", target.ftcPose.bearing);
+        if (!turret.isCalibrated()) {
+            telemetry.addLine("LOCKED: Place turret at forward (0 deg) and press Y to calibrate.");
+            if (!Double.isFinite(TurretMechanism.TICKS_PER_TURRET_REVOLUTION)
+                    || TurretMechanism.TICKS_PER_TURRET_REVOLUTION <= 0.0) {
+                telemetry.addLine("ERROR: TICKS_PER_TURRET_REVOLUTION must be positive and finite.");
+            }
+            return;
+        }
+
+        double heading = turret.getCurrentHeadingDegrees();
+        telemetry.addData("current heading", "%+.1f deg", heading);
+        telemetry.addData("target heading", "%+.1f deg", turret.getTargetHeadingDegrees());
+        telemetry.addData("heading error", "%+.1f deg", turret.getHeadingErrorDegrees());
+        if (heading >= TurretMechanism.MAX_HEADING_DEGREES) {
+            telemetry.addLine("AT UPPER LIMIT (+270 deg). Only negative motion allowed.");
+        } else if (heading <= TurretMechanism.MIN_HEADING_DEGREES) {
+            telemetry.addLine("AT LOWER LIMIT (-270 deg). Only positive motion allowed.");
+        }
+
+        if (manual) {
+            telemetry.addLine("Manual override active (auto-align OFF).");
+        } else if (autoAlign && target == null) {
+            telemetry.addLine("No valid target. Holding last requested heading.");
+        }
+        if (target != null) {
+            telemetry.addData("target (last frame)", describeTarget(target));
+            telemetry.addData("bearing", "%+.1f deg", target.ftcPose.bearing);
             telemetry.addData("range", "%.1f in", target.ftcPose.range);
         }
     }
@@ -190,6 +288,10 @@ public final class TurretAutoAlignOpMode extends LinearOpMode {
         if (detection instanceof AprilTagSingleDetection) {
             return "tag " + ((AprilTagSingleDetection) detection).id;
         }
-        return "closest cluster/tag";
+        if (detection instanceof AprilTagClusterDetection) {
+            AprilTagClusterDetection cluster = (AprilTagClusterDetection) detection;
+            return cluster.metadata != null ? "cluster " + cluster.metadata.name : "cluster";
+        }
+        return "target";
     }
 }

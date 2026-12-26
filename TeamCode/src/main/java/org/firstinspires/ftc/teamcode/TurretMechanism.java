@@ -8,280 +8,287 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.util.Range;
 
 /**
- * Encoder-controlled, full-rotation turret controller.
+ * Encoder-controlled turret motor subsystem with signed travel limits of -270 to +270 degrees
+ * and conservative low-speed control.
  *
- * <p>The configured {@link DcMotorEx} must be named {@value #MOTOR_NAME} and have a working
- * encoder. This class treats 0 degrees and 360 degrees as the same heading and selects the
- * shortest encoder path to each requested heading.
+ * <p>Because motor encoders are relative, motion stays locked until the turret is anchored once
+ * at a known physical heading via {@link #zeroHeadingAtCurrentPosition()} or
+ * {@link #setKnownHeadingAtCurrentPosition(double)}. All targets and readings stay in the same
+ * continuous signed coordinate (never wrapped modulo 360), so homing always unwinds back to
+ * {@value #HOME_HEADING_DEGREES} degrees instead of twisting cables further.
  *
- * <p><b>Mechanical safety:</b> only use the continuous 360-degree behavior when the turret is
- * physically designed for it, such as with a slip ring or managed cable path. An ordinary wire
- * bundle can twist and fail if the turret makes multiple revolutions.
- *
- * <p>The motor encoder is relative, not absolute. Before tracking, place the turret at its known
- * forward reference and call {@link #zeroHeadingAtCurrentPosition()} (the OpMode maps this to Y).
- * {@link #TICKS_PER_TURRET_REVOLUTION} must include the motor encoder counts and all gearing
- * between the motor and the turret.
+ * <p>Sign convention matches FTC SDK {@code AprilTagPoseFtc#bearing}: positive heading is
+ * counter-clockwise when viewed from above, and positive bearing means the target is to the left
+ * (requires counter-clockwise rotation). Flip {@link #MOTOR_REVERSED} if positive motor power
+ * makes heading decrease; flip {@link #TRACKING_DIRECTION} between {@code 1.0} and {@code -1.0}
+ * if AprilTag tracking turns away from a target.
  */
 @Config
 public final class TurretMechanism {
     /** Driver Station configuration name for the turret motor. */
     public static String MOTOR_NAME = "turretMotor";
 
-    /** Reverse this if positive motor power makes heading decrease. */
+    /** Reverse this if positive motor power makes turret heading decrease. */
     public static boolean MOTOR_REVERSED = false;
 
     /**
-     * Encoder ticks for one complete turret revolution, including every external reduction stage.
-     * A goBILDA 312 RPM motor alone is 537.7 ticks/rev; multiply that by the turret gear ratio.
+     * Encoder ticks for one full turret revolution (360 deg), including every external gear or
+     * belt reduction between the motor shaft and the turret ring.
+     *
+     * <p>Example: a goBILDA 312 RPM motor is 537.7 ticks/rev; a REV HD Hex 20:1 is 560 ticks/rev.
+     * Multiply by the external gear ratio. The value must be positive and finite before calibration
+     * and is snapshotted once when calibrated so mid-run edits cannot shift the ±270 deg limits.
      */
     public static double TICKS_PER_TURRET_REVOLUTION = 537.7;
 
-    /** Logical forward reference used by {@link #home()} and zero calibration. */
-    public static double HOME_HEADING_DEGREES = 0.0;
+    /** Logical forward reference used for zero calibration and {@link #home()}. */
+    public static final double HOME_HEADING_DEGREES = 0.0;
+
+    /** Signed lower soft travel limit (degrees relative to forward). */
+    public static final double MIN_HEADING_DEGREES = -270.0;
+
+    /** Signed upper soft travel limit (degrees relative to forward). */
+    public static final double MAX_HEADING_DEGREES = 270.0;
 
     /**
      * Flip between 1.0 and -1.0 if AprilTag tracking initially turns away from a target.
-     * Motor direction and camera-bearing direction are independent calibrations.
+     * Motor direction and camera-bearing direction are calibrated independently.
      */
     public static double TRACKING_DIRECTION = 1.0;
 
-    /** Camera optical-axis trim added to the AprilTag bearing before correction. */
+    /** Camera optical-axis offset added to measured AprilTag bearing (degrees). */
     public static double CAMERA_BEARING_OFFSET_DEGREES = 0.0;
 
-    /** Fraction of the measured bearing error requested as the next heading correction. */
+    /** Fraction of measured bearing error applied per vision frame to avoid overshoot. */
     public static double TRACKING_HEADING_GAIN = 0.70;
 
-    /** Ignore small bearing changes so vision noise does not make the motor chatter. */
+    /** Ignore small bearing jitter inside this deadband (degrees). */
     public static double BEARING_DEADBAND_DEGREES = 1.5;
 
-    /** Caps one vision update's requested heading correction for gentler target acquisition. */
-    public static double MAX_AUTO_CORRECTION_DEGREES = 30.0;
+    /** Maximum heading step requested from a single vision update (degrees). */
+    public static double MAX_AUTO_CORRECTION_DEGREES = 20.0;
 
-    /** Heading error treated as arrived. */
+    /** Heading error considered arrived (degrees). */
     public static double HEADING_TOLERANCE_DEGREES = 1.5;
 
-    /** Motor power per degree of heading error for the software position controller. */
-    public static double KP_POWER_PER_DEGREE = 0.009;
+    /** Proportional gain (motor power per degree of heading error). */
+    public static double KP_POWER_PER_DEGREE = 0.005;
 
-    /** Minimum auto power used outside the tolerance to overcome static friction. */
-    public static double MIN_AUTO_MOTOR_POWER = 0.06;
+    /** Very low minimum auto power outside tolerance to overcome static friction. */
+    public static double MIN_AUTO_MOTOR_POWER = 0.05;
 
-    /** Conservative auto-tracking power cap to reduce motor and gearbox load. */
-    public static double MAX_AUTO_MOTOR_POWER = 0.25;
+    /** Very low maximum auto-tracking motor power cap (in [0, 1]). */
+    public static double MAX_AUTO_MOTOR_POWER = 0.12;
 
-    /** Conservative direct-power cap used while the driver holds the manual stick. */
-    public static double MAX_MANUAL_MOTOR_POWER = 0.20;
+    /** Very low maximum manual motor power cap (in [0, 1]). */
+    public static double MAX_MANUAL_MOTOR_POWER = 0.12;
 
     private final DcMotorEx motor;
-    private double zeroEncoderTicks;
-    private double targetHeadingUnwrappedDegrees;
+    private boolean calibrated;
+    private int referenceEncoderTicks;
+    private double referenceHeadingDegrees;
+    private double ticksPerRevolution;
+    private double targetHeadingDegrees = Double.NaN;
 
-    /**
-     * Resolves the motor with {@link #MOTOR_NAME}. The current physical position is initially
-     * considered {@link #HOME_HEADING_DEGREES}; use {@link #zeroHeadingAtCurrentPosition()} after
-     * positioning the turret at its actual forward reference.
-     */
     public TurretMechanism(HardwareMap hardwareMap) {
         this(hardwareMap, MOTOR_NAME);
     }
 
-    /**
-     * Resolves a motor by name and configures encoder feedback with braking at zero power.
-     *
-     * @param hardwareMap the OpMode hardware map
-     * @param motorName Driver Station name of the encoder-equipped turret motor
-     */
     public TurretMechanism(HardwareMap hardwareMap, String motorName) {
-        motor = hardwareMap.get(DcMotorEx.class, motorName);
+        this(hardwareMap.get(DcMotorEx.class, motorName));
+    }
+
+    TurretMechanism(DcMotorEx motor) {
+        this.motor = motor;
+        motor.setPower(0.0);
         motor.setDirection(MOTOR_REVERSED
                 ? DcMotorSimple.Direction.REVERSE
                 : DcMotorSimple.Direction.FORWARD);
         motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        motor.setPower(0.0);
         motor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-
-        zeroEncoderTicks = motor.getCurrentPosition() - ticksForDegrees(HOME_HEADING_DEGREES);
-        targetHeadingUnwrappedDegrees = HOME_HEADING_DEGREES;
     }
 
-    /**
-     * Defines the turret's current physical position as {@link #HOME_HEADING_DEGREES}.
-     *
-     * <p>This changes only the software reference; it does not move or reset the motor.
-     */
+    public boolean isCalibrated() {
+        return calibrated;
+    }
+
+    /** Anchors the turret's current physical position as {@value #HOME_HEADING_DEGREES} degrees. */
     public void zeroHeadingAtCurrentPosition() {
         setKnownHeadingAtCurrentPosition(HOME_HEADING_DEGREES);
     }
 
     /**
-     * Defines the turret's current physical position as a known field-relative heading.
+     * Anchors the relative encoder once at a known signed heading within
+     * [{@value #MIN_HEADING_DEGREES}, {@value #MAX_HEADING_DEGREES}] degrees.
      *
-     * <p>This changes only the software reference; it does not move or reset the motor.
+     * <p>Re-applies {@link #MOTOR_REVERSED} and snapshots {@link #TICKS_PER_TURRET_REVOLUTION}
+     * before reading the starting tick count. Subsequent calls are ignored so an accidental button
+     * press cannot shift the cable-protection limits mid-run.
      */
     public void setKnownHeadingAtCurrentPosition(double knownHeadingDegrees) {
-        if (!Double.isFinite(knownHeadingDegrees)) {
+        double scale = TICKS_PER_TURRET_REVOLUTION;
+        if (calibrated
+                || !Double.isFinite(scale) || scale <= 0.0
+                || !Double.isFinite(knownHeadingDegrees)
+                || knownHeadingDegrees < MIN_HEADING_DEGREES
+                || knownHeadingDegrees > MAX_HEADING_DEGREES) {
             return;
         }
-        double wrappedHeading = wrapDegrees(knownHeadingDegrees);
-        zeroEncoderTicks = motor.getCurrentPosition() - ticksForDegrees(wrappedHeading);
-        targetHeadingUnwrappedDegrees = wrappedHeading;
         motor.setPower(0.0);
+        motor.setDirection(MOTOR_REVERSED
+                ? DcMotorSimple.Direction.REVERSE
+                : DcMotorSimple.Direction.FORWARD);
+        referenceEncoderTicks = motor.getCurrentPosition();
+        referenceHeadingDegrees = knownHeadingDegrees;
+        ticksPerRevolution = scale;
+        targetHeadingDegrees = knownHeadingDegrees;
+        calibrated = true;
     }
 
-    /**
-     * Requests a heading in the full [0, 360) degree range. The nearest equivalent encoder
-     * position is chosen so moving from 359 degrees to 0 degrees travels 1 degree, not 359.
-     */
+    /** Requests a signed heading clipped to [{@value #MIN_HEADING_DEGREES}, {@value #MAX_HEADING_DEGREES}]. */
     public void setTargetHeadingDegrees(double headingDegrees) {
-        if (!Double.isFinite(headingDegrees)) {
-            return;
+        if (calibrated && Double.isFinite(headingDegrees)) {
+            targetHeadingDegrees = Range.clip(
+                    headingDegrees, MIN_HEADING_DEGREES, MAX_HEADING_DEGREES);
         }
-        targetHeadingUnwrappedDegrees = nearestEquivalentHeading(
-                wrapDegrees(headingDegrees), getCurrentHeadingUnwrappedDegrees());
     }
 
     /**
-     * Converts a camera-relative AprilTag bearing into the next full-rotation target heading.
+     * Converts a fresh AprilTag bearing (degrees, from a turret-mounted webcam) into the next
+     * bounded heading target.
      *
-     * <p>The bearing is normally {@code AprilTagDetection.ftcPose.bearing}, in degrees. This
-     * assumes the camera turns with the turret; a chassis-mounted camera needs a separate
-     * robot-pose-to-turret-heading calculation.
-     *
-     * @return {@code true} when the bearing was usable
+     * @return {@code true} when calibrated and the bearing was usable
      */
     public boolean trackBearing(double bearingDegrees) {
-        if (!Double.isFinite(bearingDegrees)) {
+        double current = getCurrentHeadingDegrees();
+        double error = bearingDegrees + CAMERA_BEARING_OFFSET_DEGREES;
+        if (!Double.isFinite(current) || !Double.isFinite(error)) {
             return false;
         }
-
-        double bearingError = bearingDegrees + CAMERA_BEARING_OFFSET_DEGREES;
-        double currentHeading = getCurrentHeadingUnwrappedDegrees();
-        if (Math.abs(bearingError) <= Math.max(0.0, BEARING_DEADBAND_DEGREES)) {
-            targetHeadingUnwrappedDegrees = currentHeading;
+        if (Math.abs(error) <= Math.max(0.0, BEARING_DEADBAND_DEGREES)) {
+            setTargetHeadingDegrees(current);
             return true;
         }
-
-        double correction = TRACKING_DIRECTION * bearingError * TRACKING_HEADING_GAIN;
-        double maximumCorrection = Math.max(0.0, MAX_AUTO_CORRECTION_DEGREES);
-        correction = Range.clip(correction, -maximumCorrection, maximumCorrection);
-        targetHeadingUnwrappedDegrees = currentHeading + correction;
+        double maxCorrection = Math.max(0.0, MAX_AUTO_CORRECTION_DEGREES);
+        double rawCorrection = TRACKING_DIRECTION * error * TRACKING_HEADING_GAIN;
+        if (!Double.isFinite(rawCorrection) || !Double.isFinite(maxCorrection)) {
+            return false;
+        }
+        double boundedCorrection = Range.clip(rawCorrection, -maxCorrection, maxCorrection);
+        setTargetHeadingDegrees(current + boundedCorrection);
         return true;
     }
 
     /**
-     * Direct manual motor control. Call this every loop while a stick is held; it keeps the
-     * automatic target at the current heading so releasing the stick does not resume an old move.
+     * Drives the turret manually at low speed, tapering outward commands as it approaches ±270 deg
+     * and refusing outward motion at or past either limit.
+     *
+     * <p>Also tracks the target to the current bounded heading so releasing the stick holds where
+     * the driver stopped instead of resuming an earlier automatic move.
      */
     public void manualControl(double stickInput) {
-        targetHeadingUnwrappedDegrees = getCurrentHeadingUnwrappedDegrees();
-        double power = Range.clip(stickInput, -1.0, 1.0)
+        double current = getCurrentHeadingDegrees();
+        if (!Double.isFinite(current) || !Double.isFinite(stickInput)) {
+            stop();
+            return;
+        }
+        setTargetHeadingDegrees(current);
+        double requested = Range.clip(stickInput, -1.0, 1.0)
                 * Range.clip(Math.abs(MAX_MANUAL_MOTOR_POWER), 0.0, 1.0);
-        motor.setPower(power);
+        double remaining = requested >= 0.0
+                ? MAX_HEADING_DEGREES - current
+                : current - MIN_HEADING_DEGREES;
+        double approachCap = Math.max(
+                Math.abs(MIN_AUTO_MOTOR_POWER),
+                Math.max(0.0, KP_POWER_PER_DEGREE) * Math.max(0.0, remaining));
+        double power = Math.copySign(Math.min(Math.abs(requested), approachCap), requested);
+        applyPower(current, power);
     }
 
-    /** Commands the calibrated home heading using the shortest wrapped path. */
+    /** Unwinds to {@value #HOME_HEADING_DEGREES} degrees through the permitted signed range. */
     public void home() {
         setTargetHeadingDegrees(HOME_HEADING_DEGREES);
     }
 
-    /**
-     * Keeps the current automatic target. Call {@link #periodic()} after this so the motor can
-     * brake at the last requested heading while the camera has no valid target.
-     */
-    public void hold() {
-        // The target deliberately remains unchanged.
+    /** Brakes immediately and latches the current bounded heading as the hold target. */
+    public void captureCurrentHeading() {
+        stop();
+        setTargetHeadingDegrees(getCurrentHeadingDegrees());
     }
 
-    /**
-     * Runs one auto-heading control step. Call once per OpMode loop whenever manual control is not
-     * active.
-     */
+    /** Leaves the last requested target unchanged. Call {@link #periodic()} to keep holding it. */
+    public void hold() {
+        // Deliberately no-op so periodic() continues toward or holds targetHeadingDegrees.
+    }
+
+    /** Runs one closed-loop encoder step toward {@link #getTargetHeadingDegrees()}. */
     public void periodic() {
-        double headingError = targetHeadingUnwrappedDegrees - getCurrentHeadingUnwrappedDegrees();
-        double tolerance = Math.max(0.0, HEADING_TOLERANCE_DEGREES);
-        if (Math.abs(headingError) <= tolerance) {
-            motor.setPower(0.0);
+        double current = getCurrentHeadingDegrees();
+        double error = targetHeadingDegrees - current;
+        if (!Double.isFinite(error) || Math.abs(error) <= Math.max(0.0, HEADING_TOLERANCE_DEGREES)) {
+            stop();
             return;
         }
-
-        double maximumPower = Range.clip(Math.abs(MAX_AUTO_MOTOR_POWER), 0.0, 1.0);
-        double minimumPower = Range.clip(Math.abs(MIN_AUTO_MOTOR_POWER), 0.0, maximumPower);
-        double requestedPower = Range.clip(
-                headingError * Math.max(0.0, KP_POWER_PER_DEGREE),
-                -maximumPower,
-                maximumPower
-        );
-        if (Math.abs(requestedPower) < minimumPower) {
-            requestedPower = Math.copySign(minimumPower, headingError);
-        }
-        motor.setPower(requestedPower);
+        double maxPower = Range.clip(Math.abs(MAX_AUTO_MOTOR_POWER), 0.0, 1.0);
+        double minPower = Range.clip(Math.abs(MIN_AUTO_MOTOR_POWER), 0.0, maxPower);
+        double magnitude = Range.clip(
+                Math.abs(error) * Math.max(0.0, KP_POWER_PER_DEGREE),
+                minPower,
+                maxPower);
+        applyPower(current, Math.copySign(magnitude, error));
     }
 
-    /** Stops the turret motor immediately. */
+    private void applyPower(double currentHeading, double power) {
+        if (!calibrated
+                || !Double.isFinite(currentHeading)
+                || !Double.isFinite(power)
+                || (currentHeading >= MAX_HEADING_DEGREES && power > 0.0)
+                || (currentHeading <= MIN_HEADING_DEGREES && power < 0.0)) {
+            stop();
+            return;
+        }
+        motor.setPower(power);
+    }
+
+    /** Stops the turret motor immediately (holds via {@link DcMotor.ZeroPowerBehavior#BRAKE}). */
     public void stop() {
         motor.setPower(0.0);
     }
 
-    /** {@return current heading normalized to [0, 360) degrees} */
+    /** {@return actual signed heading (degrees), including any overshoot, or NaN if uncalibrated} */
     public double getCurrentHeadingDegrees() {
-        return wrapDegrees(getCurrentHeadingUnwrappedDegrees());
+        if (!calibrated) {
+            return Double.NaN;
+        }
+        double ticks = (double) motor.getCurrentPosition() - referenceEncoderTicks;
+        return referenceHeadingDegrees + ticks * 360.0 / ticksPerRevolution;
     }
 
-    /** {@return current encoder-derived heading without wrapping, useful for diagnostics} */
-    public double getCurrentHeadingUnwrappedDegrees() {
-        return degreesForTicks(motor.getCurrentPosition() - zeroEncoderTicks);
-    }
-
-    /** {@return target heading normalized to [0, 360) degrees} */
+    /** {@return current bounded target heading (degrees), or NaN if uncalibrated} */
     public double getTargetHeadingDegrees() {
-        return wrapDegrees(targetHeadingUnwrappedDegrees);
+        return targetHeadingDegrees;
     }
 
-    /** {@return current closed-loop heading error, in degrees} */
+    /** {@return target minus current heading (degrees), or NaN if uncalibrated} */
     public double getHeadingErrorDegrees() {
-        return targetHeadingUnwrappedDegrees - getCurrentHeadingUnwrappedDegrees();
+        return targetHeadingDegrees - getCurrentHeadingDegrees();
     }
 
-    /** {@return the last power command reported by the motor, in [-1, 1]} */
+    /** {@return last motor power command reported by the motor, in [-1, 1]} */
     public double getCommandedPower() {
         return motor.getPower();
     }
 
-    /** {@return whether the encoder heading is inside the configured target tolerance} */
+    /** {@return whether the turret is calibrated and within heading tolerance of its target} */
     public boolean isAtTarget() {
-        return Math.abs(getHeadingErrorDegrees()) <= Math.max(0.0, HEADING_TOLERANCE_DEGREES);
+        double error = getHeadingErrorDegrees();
+        return Double.isFinite(error) && Math.abs(error) <= Math.max(0.0, HEADING_TOLERANCE_DEGREES);
     }
 
-    private static double ticksForDegrees(double degrees) {
-        return degrees * safeTicksPerRevolution() / 360.0;
-    }
-
-    private static double degreesForTicks(double ticks) {
-        return ticks * 360.0 / safeTicksPerRevolution();
-    }
-
-    private static double safeTicksPerRevolution() {
-        return Math.max(1.0, Math.abs(TICKS_PER_TURRET_REVOLUTION));
-    }
-
-    private static double nearestEquivalentHeading(
-            double wrappedTargetDegrees,
-            double referenceUnwrappedDegrees
-    ) {
-        return referenceUnwrappedDegrees + signedAngleDifference(
-                wrappedTargetDegrees,
-                wrapDegrees(referenceUnwrappedDegrees)
-        );
-    }
-
-    private static double signedAngleDifference(double targetDegrees, double currentDegrees) {
-        double difference = wrapDegrees(targetDegrees - currentDegrees);
-        return difference >= 180.0 ? difference - 360.0 : difference;
-    }
-
-    private static double wrapDegrees(double degrees) {
-        double wrapped = degrees % 360.0;
-        return wrapped < 0.0 ? wrapped + 360.0 : wrapped;
+    /** {@return whether the turret has reached or exceeded either ±270 deg soft limit} */
+    public boolean isAtTravelLimit() {
+        double heading = getCurrentHeadingDegrees();
+        return Double.isFinite(heading)
+                && (heading <= MIN_HEADING_DEGREES || heading >= MAX_HEADING_DEGREES);
     }
 }
