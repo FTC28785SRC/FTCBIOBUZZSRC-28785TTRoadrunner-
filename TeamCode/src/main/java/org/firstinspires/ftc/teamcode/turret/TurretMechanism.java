@@ -57,7 +57,7 @@ public final class TurretMechanism {
 
 
     // thống sô thuận toán Tự động ngắm
-    public static double TRACKING_DIRECTION = 1.0;
+    public static double TRACKING_DIRECTION = -1.0;
 
     /** Camera optical-axis offset added to measured AprilTag bearing (degrees). */
     public static double CAMERA_BEARING_OFFSET_DEGREES = 0.0;

@@ -44,7 +44,7 @@ public final class TurretAutoAlignOpMode extends LinearOpMode {
     public static String WEBCAM_NAME = "Webcam 1";
 
     /** Set true if the webcam is mounted upside down (rotates frames 180 deg before detection). */
-    public static boolean FLIP_UPSIDE_DOWN = false;
+    public static boolean FLIP_UPSIDE_DOWN = true;
 
     /** Nonnegative ID selects that single AprilTag; -1 selects the closest valid tag or cluster. */
     public static int DESIRED_TAG_ID = -1;
