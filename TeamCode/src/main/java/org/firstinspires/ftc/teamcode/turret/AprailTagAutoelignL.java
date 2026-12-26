@@ -5,121 +5,111 @@ import com.acmerobotics.roadrunner.PoseVelocity2d;
 import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 
+import java.util.List;
+
+// Camera C270 gắn TRÊN turret. Motor turret có encoder, tên cấu hình "turretMotor".
 @TeleOp(name = "AprilTag Auto Align L", group = "Vision")
 public class AprailTagAutoelignL extends OpMode {
-    // Khởi tạo đối tượng camera AprilTag tự chế
-    private AprailTagWebcam aprilTagWebcam = new AprailTagWebcam();
-    // Khởi tạo đối tượng điều khiển khung gầm MecanumDrive của RoadRunner
+    private final AprailTagWebcam webcam = new AprailTagWebcam();
     private MecanumDrive drive;
+    private TurretMechanism turret;
 
-    // --- Các thông số tinh chỉnh bộ điều khiển PD (Proportional - Derivative) ---
-    public static double kP = 0.002;        // Hệ số tỉ lệ (P): Càng lớn robot quay về mục tiêu càng nhanh
-    public static double kD = 0.0001;      // Hệ số đạo hàm (D): Giúp hãm phanh mượt mà, chống rung lắc/văng quá đà
-    public static double angleTolerance = 0.4; // Ngưỡng sai số (độ): Nếu lệch trong khoảng này thì coi như đã ngắm chuẩn
-    public static double goalX = 0;        // Vị trí mục tiêu mong muốn trên trục ngang (offset)
-
-    // Các biến lưu trữ trạng thái phục vụ tính toán PD
-    private double error = 0;       // Sai số góc hiện tại (giữa mục tiêu và camera)
-    private double lastError = 0;   // Sai số ở vòng lặp trước (dùng cho phần D)
-    private double curTime = 0;     // Thời điểm hiện tại
-    private double lastTime = 0;    // Thời điểm ở vòng lặp trước (dùng tính Delta T)
-
-    // Biến lưu trữ giá trị công suất lệnh điều khiển di chuyển
-    private double forward, strafe, rotate;
+    private String alliance = "BLUE";
+    private boolean wasActive = false;
+    private boolean autoAim = true;     // mặc định luôn tự ngắm
+    private boolean previousA = false;
 
     @Override
     public void init() {
-        // Khởi tạo camera AprilTag và truyền vào hardwareMap, telemetry
-        aprilTagWebcam.init(hardwareMap, telemetry);
-        // Khởi tạo MecanumDrive tại vị trí khởi điểm (0,0,0)
+        webcam.init(hardwareMap, telemetry);
         drive = new MecanumDrive(hardwareMap, new Pose2d(0, 0, 0));
-
-        telemetry.addLine("Đã khởi tạo xong hệ thống!");
-        telemetry.update();
+        turret = new TurretMechanism(hardwareMap);
     }
 
     @Override
-    public void start() {
-        // Đặt lại đồng hồ thời gian khi bấm nút START trên Driver Station
-        resetRuntime();
-        curTime = getRuntime();
-        lastTime = curTime;
+    public void init_loop() {
+        if (gamepad1.x) alliance = "BLUE";
+        if (gamepad1.b) alliance = "RED";
+        telemetry.addData("Liên minh (X = BLUE, B = RED)", alliance);
+        telemetry.addLine("Xoay turret thẳng về trước, sau START bấm Y");
+        telemetry.update();
     }
 
     @Override
     public void loop() {
-        // Cập nhật danh sách các thẻ AprilTag nhìn thấy từ camera ở mỗi khung hình
-        aprilTagWebcam.update();
+        // Lái xe bằng tay như bình thường
+        drive.setDrivePowers(new PoseVelocity2d(
+                new Vector2d(-gamepad1.left_stick_y, -gamepad1.left_stick_x),
+                -gamepad1.right_stick_x));
 
-        // Lấy tín hiệu điều khiển di chuyển cơ bản từ cần gạt trái (Left Stick) của tay cầm 1
-        forward = -gamepad1.left_stick_y; // Tiến / lùi
-        strafe = gamepad1.left_stick_x;   // Trượt ngang trái / phải
-        rotate = 0;                       // Mặc định ban đầu chưa cho xoay
+        // null = chưa có khung hình mới
+        List<AprilTagDetection> fresh = webcam.getAprilTagProcessor().getFreshDetections();
 
-        // Kiểm tra nếu người chơi giữ Left Trigger > 0.3 thì kích hoạt chế độ Tự động ngắm (Auto Align)
-        if (gamepad1.left_trigger > 0.3) {
-            // Ưu tiên tìm thẻ AprilTag có ID số 20
-            AprilTagDetection tag = aprilTagWebcam.getTagBySpecificId(20);
-            if (tag == null) {
-                // Nếu không thấy ID 20, lấy tạm thẻ AprilTag đầu tiên nhìn thấy trong danh sách
-                if (!aprilTagWebcam.getDetectedTags().isEmpty()) {
-                    tag = aprilTagWebcam.getDetectedTags().get(0);
-                }
-            }
+        if (gamepad1.y && !turret.isCalibrated()) turret.zeroHeadingAtCurrentPosition();
 
-            // Nếu tìm thấy thẻ và dữ liệu tọa độ hợp lệ
-            if (tag != null && tag.ftcPose != null) {
-                // Tính sai số góc (error) giữa góc nhìn camera (bearing) và mục tiêu (goalX)
-                error = tag.ftcPose.bearing - goalX;
-
-                // Nếu sai số nhỏ hơn ngưỡng cho phép (angleTolerance) thì dừng xoay
-                if (Math.abs(error) < angleTolerance) {
-                    rotate = 0;
-                } else {
-                    // 1. Tính thành phần Tỉ lệ (P Term) = Sai số * Hệ số kP
-                    double pTerm = error * kP;
-
-                    // Tính khoảng thời gian trôi qua giữa 2 vòng lặp (Delta T)
-                    curTime = getRuntime();
-                    double dT = curTime - lastTime;
-                    if (dT <= 0) dT = 0.01; // Tránh chia cho 0
-
-                    // 2. Tính thành phần Đạo hàm (D Term) = Tốc độ thay đổi sai số * Hệ số kD
-                    double dTerm = ((error - lastError) / dT) * kD;
-
-                    // Tổng hợp công suất xoay (P + D) và giới hạn trong khoảng [-0.4, 0.4] để an toàn
-                    rotate = Range.clip(pTerm + dTerm, -0.4, 0.4);
-
-                    // Lưu lại sai số và thời gian cho vòng lặp kế tiếp
-                    lastError = error;
-                    lastTime = curTime;
-                }
-
-                // Hiển thị thông tin telemetry của thẻ đang tracking lên màn hình Driver Station
-                aprilTagWebcam.displayDetectionTelemetry(tag);
-                telemetry.addData("Sai số (Error)", error);
-                telemetry.addLine("TRẠNG THÁI: ĐANG TỰ ĐỘNG NGẮM (AUTO ALIGN ACTIVE)");
-            } else {
-                // Nếu bật trigger nhưng không thấy thẻ nào trước camera
-                lastTime = getRuntime();
-                lastError = 0;
-                telemetry.addLine("TRẠNG THÁI: Đang bật Auto Align nhưng KHÔNG thấy thẻ!");
-            }
+        if (!turret.isCalibrated()) {
+            telemetry.addLine("Turret đang khóa: đặt thẳng về trước rồi bấm Y");
         } else {
-            // Nếu không giữ Left Trigger, trả quyền điều khiển xoay về cho cần gạt phải (Manual Control)
-            lastTime = getRuntime();
-            lastError = 0;
-            rotate = -gamepad1.right_stick_x; // Xoay thủ công bằng cần phải
-            telemetry.addLine("TRẠNG THÁI: Điều khiển thủ công (Manual Rotate Mode)");
-        }
+            boolean a = gamepad1.a;
+            if (a && !previousA) autoAim = !autoAim;
+            previousA = a;
+            double manual = gamepad1.dpad_left ? 0.8 : gamepad1.dpad_right ? -0.8 : 0;
 
-        // Gửi lệnh tổng hợp (tiến/lùi, trượt ngang, xoay) xuống hệ thống khung gầm MecanumDrive
-        drive.setDrivePowers(new PoseVelocity2d(new Vector2d(forward, strafe), rotate));
+            if (manual != 0) {
+                turret.manualControl(manual);
+                wasActive = true;
+            } else {
+                if (gamepad1.x) {
+                    turret.home();
+                    autoAim = false;   // bấm A để ngắm lại
+                    wasActive = false;
+                } else if (autoAim) {
+                    AprilTagDetection target = fresh == null ? null : findTarget(fresh);
+                    if (target != null) {
+                        turret.trackBearing(target.ftcPose.bearing);
+                        webcam.displayDetectionTelemetry(target);
+                    }
+                    wasActive = true;
+                } else if (wasActive) {
+                    turret.captureCurrentHeading(); // tắt tự ngắm thì đứng tại chỗ
+                    wasActive = false;
+                }
+                turret.periodic();
+            }
+
+            telemetry.addData("Tự ngắm (A)", autoAim ? "BẬT" : "TẮT");
+            telemetry.addData("Heading", turret.getCurrentHeadingDegrees());
+            telemetry.addData("Target", turret.getTargetHeadingDegrees());
+            if (turret.getFault() != null) telemetry.addData("LỖI TURRET", turret.getFault());
+        }
         telemetry.update();
+    }
+
+    // Tag đơn: nhận hết. Cluster: chỉ phe mình và đang ngửa. Chọn cái gần tâm ảnh nhất.
+    private AprilTagDetection findTarget(List<AprilTagDetection> detections) {
+        AprilTagDetection best = null;
+        for (AprilTagDetection d : detections) {
+            if (d.ftcPose == null) continue;
+            if (d instanceof AprilTagClusterDetection) {
+                AprilTagClusterDetection c = (AprilTagClusterDetection) d;
+                if (!c.metadata.name.toUpperCase().startsWith(alliance)
+                        || Math.abs(d.ftcPose.roll) >= 90) continue;
+            }
+            if (best == null || Math.abs(d.ftcPose.bearing) < Math.abs(best.ftcPose.bearing)) {
+                best = d;
+            }
+        }
+        return best;
+    }
+
+    @Override
+    public void stop() {
+        if (turret != null) turret.stop();
+        webcam.stop();
     }
 }
