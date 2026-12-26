@@ -1,4 +1,4 @@
-package org.firstinspires.ftc.teamcode;
+package org.firstinspires.ftc.teamcode.turret;
 
 import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -39,7 +39,7 @@ public final class TurretMechanism {
      * Multiply by the external gear ratio. The value must be positive and finite before calibration
      * and is snapshotted once when calibrated so mid-run edits cannot shift the ±270 deg limits.
      */
-    public static double TICKS_PER_TURRET_REVOLUTION = 537.7;
+    public static double TICKS_PER_TURRET_REVOLUTION = 560;
 
     /** Logical forward reference used for zero calibration and {@link #home()}. */
     public static final double HOME_HEADING_DEGREES = 0.0;
@@ -54,6 +54,9 @@ public final class TurretMechanism {
      * Flip between 1.0 and -1.0 if AprilTag tracking initially turns away from a target.
      * Motor direction and camera-bearing direction are calibrated independently.
      */
+
+
+    // thống sô thuận toán Tự động ngắm
     public static double TRACKING_DIRECTION = 1.0;
 
     /** Camera optical-axis offset added to measured AprilTag bearing (degrees). */
@@ -72,7 +75,11 @@ public final class TurretMechanism {
     public static double HEADING_TOLERANCE_DEGREES = 1.5;
 
     /** Proportional gain (motor power per degree of heading error). */
-    public static double KP_POWER_PER_DEGREE = 0.005;
+
+
+
+    // pid
+    public static double KP_POWER_PER_DEGREE = 0.00005;
 
     /** Very low minimum auto power outside tolerance to overcome static friction. */
     public static double MIN_AUTO_MOTOR_POWER = 0.05;

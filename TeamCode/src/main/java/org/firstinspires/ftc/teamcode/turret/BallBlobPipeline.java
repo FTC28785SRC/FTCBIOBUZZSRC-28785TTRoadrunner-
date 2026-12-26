@@ -19,7 +19,7 @@
  * the VisionProcessor thread every frame, so they are volatile. `detections`
  * is swapped under `lock` and only read through bestOf()/getDetections().
  */
-package org.firstinspires.ftc.teamcode;
+package org.firstinspires.ftc.teamcode.turret;
 
 import java.util.ArrayList;
 import java.util.List;

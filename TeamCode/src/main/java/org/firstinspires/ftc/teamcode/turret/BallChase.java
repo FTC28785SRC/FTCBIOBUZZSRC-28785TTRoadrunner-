@@ -1,15 +1,15 @@
-package org.firstinspires.ftc.teamcode;
+
+package org.firstinspires.ftc.teamcode.turret;
 
 import android.util.Size;
 
-import org.firstinspires.ftc.teamcode.BallDetectorPipeline;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
 
-import com.acmerobotics.roadrunner.Pose2d;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
 
@@ -17,9 +17,9 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
-@TeleOp(name = "HiveVisionOpmode1")
-public class HiveVisionOpmode1 extends LinearOpMode {
-    private static final String WEBCAM_NAME = "Webcam 1";
+@TeleOp(name = "HiveVisionOpmode")
+public class BallChase extends LinearOpMode {
+    private static final String WEBCAM_NAME = "Webcam";
     private static final int CLASS_YELLOW = 0;
     private static final int CLASS_RED = 1;
     private static final int CLASS_BLUE = 2;
@@ -43,6 +43,11 @@ public class HiveVisionOpmode1 extends LinearOpMode {
     public static long PICKUP_DWELL_MS = 600;
     public static double INTAKE_POWER = 1.0;
 
+    private static final String MOTOR_LF = "frontLeft";
+    private static final String MOTOR_RF = "frontRight";
+    private static final String MOTOR_LB = "backLeft";
+    private static final String MOTOR_RB = "backRight";
+
     private enum State {
         SEARCHING,
         CHASING,
@@ -50,7 +55,7 @@ public class HiveVisionOpmode1 extends LinearOpMode {
         PICKUP
     }
 
-    private MecanumDrive drive;
+    private DcMotor lf, rf, lb, rb;
 
     private State state = State.SEARCHING;
 
@@ -67,13 +72,28 @@ public class HiveVisionOpmode1 extends LinearOpMode {
 
     BallDetectorPipeline baller = new BallDetectorPipeline();
 
+
     @Override
     public void runOpMode() {
-        drive = new MecanumDrive(hardwareMap, new Pose2d(0, 0, 0));
+        lf = hardwareMap.get(DcMotor.class, MOTOR_LF);
+        rf = hardwareMap.get(DcMotor.class, MOTOR_RF);
+        lb = hardwareMap.get(DcMotor.class, MOTOR_LB);
+        rb = hardwareMap.get(DcMotor.class, MOTOR_RB);
+        //intake = hardwareMap.tryGet(DcMotor.class, INTAKE);
+
+        lf.setDirection(DcMotorSimple.Direction.REVERSE);
+        lb.setDirection(DcMotorSimple.Direction.FORWARD);
+        rf.setDirection(DcMotorSimple.Direction.FORWARD);
+        rb.setDirection(DcMotorSimple.Direction.REVERSE);
+
+        for (DcMotor motor : new DcMotor[]{lf, rf, lb, rb}) {
+            motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        }
 
         WebcamName webcamName = hardwareMap.tryGet(WebcamName.class, WEBCAM_NAME);
 
-        if (webcamName == null) {
+        if(webcamName == null){
             telemetry.addLine("Can not connect to webcam.");
             telemetry.update();
             requestOpModeStop();
@@ -85,6 +105,8 @@ public class HiveVisionOpmode1 extends LinearOpMode {
                 .addProcessor(baller)
                 .enableLiveView(true)
                 .build();
+
+        //selectAllowedColors();
 
         telemetry.addLine("Click RIGHT BUMPER once to toggle Auto-Chase ON/OFF.");
         telemetry.update();
@@ -112,7 +134,7 @@ public class HiveVisionOpmode1 extends LinearOpMode {
             telemetry.update();
         }
 
-        stopRobot();
+        drive(0, 0, 0);
         setIntake(0);
     }
 
@@ -142,7 +164,7 @@ public class HiveVisionOpmode1 extends LinearOpMode {
 
     private void autoChase() {
         if (state == State.PICKUP) {
-            moveRobot(0, 0, 0);
+            drive(0, 0, 0);
             setIntake(INTAKE_POWER);
 
             if (pickupTimer.milliseconds() >= PICKUP_DWELL_MS) {
@@ -158,7 +180,7 @@ public class HiveVisionOpmode1 extends LinearOpMode {
             telemetry.addData("Yellow", "cx=%.2f cy=%.2f", yellow.cxNorm, yellow.cyNorm);
 
             lastSeenTimer.reset();
-            lastSeenDist = ((0.15748 * 3) / yellow.rect.width);
+            lastSeenDist = ((0.15748*3)/yellow.rect.width);
 
             double turn = Range.clip(yellow.cxNorm * TURN_KP, -MAX_TURN, MAX_TURN);
             if (Math.abs(turn) < MIN_TURN) {
@@ -168,7 +190,7 @@ public class HiveVisionOpmode1 extends LinearOpMode {
 
             state = State.CHASING;
             setIntake(INTAKE_POWER);
-            moveRobot(fwd, 0, turn);
+            drive(fwd, 0, turn);
 
             telemetry.addData("ball", "tx=%+.1f dist≈%.1f", yellow.cxNorm, lastSeenDist);
             return;
@@ -176,7 +198,8 @@ public class HiveVisionOpmode1 extends LinearOpMode {
 
         // Grace period check: if we just lost the ball briefly, keep going straight/intaking instead of flickering
         if (lastSeenTimer.milliseconds() < TARGET_LOSS_GRACE_MS && state == State.CHASING) {
-            moveRobot(CHASE_FWD_POWER, 0, 0);
+            //setIntake(INTAKE_POWER);
+            drive(CHASE_FWD_POWER, 0, 0);
             telemetry.addData("drive", "grace period maintaining chase");
             return;
         }
@@ -188,7 +211,7 @@ public class HiveVisionOpmode1 extends LinearOpMode {
             if (lastSeenTimer.milliseconds() < COAST_MS) {
                 state = State.COASTING;
                 setIntake(INTAKE_POWER);
-                moveRobot(COAST_POWER, 0, 0);
+                drive(COAST_POWER, 0, 0);
             } else {
                 beginPickup();
             }
@@ -197,15 +220,16 @@ public class HiveVisionOpmode1 extends LinearOpMode {
 
         state = State.SEARCHING;
         setIntake(0);
-        moveRobot(0, 0, SEARCH_TURN);
+        drive(0, 0, SEARCH_TURN);
     }
 
     private void beginPickup() {
         state = State.PICKUP;
         pickupTimer.reset();
-        moveRobot(0, 0, 0);
+        drive(0, 0, 0);
         setIntake(INTAKE_POWER);
     }
+
 
     private void dropStaleLock() {
         if (lockTx != null && lockAge.milliseconds() > LOCK_LOST_MS) {
@@ -223,15 +247,15 @@ public class HiveVisionOpmode1 extends LinearOpMode {
         double strafe = -gamepad1.left_stick_x;
         double turn = -gamepad1.right_stick_x;
 
-        moveRobot(fwd, strafe, turn);
+        drive(fwd, strafe, turn);
         setIntake(gamepad1.left_bumper ? INTAKE_POWER : 0);
     }
 
-    private void moveRobot(double fwd, double strafe, double turn) {
+    private void drive(double fwd, double strafe, double turn) {
         double pLf = fwd + strafe + turn;
-        double pRf = fwd - strafe - turn;
+        double pRf = fwd - strafe - (turn);
         double pLb = fwd - strafe + turn;
-        double pRb = fwd + strafe - turn;
+        double pRb = fwd + strafe - (turn);
 
         double largestPower = Math.max(
                 1.0,
@@ -241,20 +265,16 @@ public class HiveVisionOpmode1 extends LinearOpMode {
                 )
         );
 
-        drive.leftFront.setPower(pLf / largestPower);
-        drive.rightFront.setPower(pRf / largestPower);
-        drive.leftBack.setPower(pLb / largestPower);
-        drive.rightBack.setPower(pRb / largestPower);
-    }
-
-    private void stopRobot() {
-        drive.leftFront.setPower(0);
-        drive.rightFront.setPower(0);
-        drive.leftBack.setPower(0);
-        drive.rightBack.setPower(0);
+        lf.setPower(pLf / largestPower);
+        rf.setPower(pRf / largestPower);
+        lb.setPower(pLb / largestPower);
+        rb.setPower(pRb / largestPower);
     }
 
     private void setIntake(double power) {
-        // Intake implementation if needed
+//        if (intake != null) {
+//            intake.setPower(power);
+//        }
+//        We did not use Intake
     }
 }
