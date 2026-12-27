@@ -11,6 +11,9 @@ import org.firstinspires.ftc.teamcode.TwoDeadWheelLocalizer;
 
 public final class ManualFeedbackTuner extends LinearOpMode {
     public static double DISTANCE = 64;
+    // Hệ số bù thêm khi lùi: lệch ngang (inch/s trên inch) và lệch hướng (rad/s trên rad).
+    public static double REVERSE_LATERAL_GAIN = 0.5;
+    public static double REVERSE_HEADING_GAIN = 1.0;
 
     @Override
     public void runOpMode() throws InterruptedException {
@@ -29,6 +32,8 @@ public final class ManualFeedbackTuner extends LinearOpMode {
             waitForStart();
 
             while (opModeIsActive()) {
+                drive.reverseLateralGain = REVERSE_LATERAL_GAIN;
+                drive.reverseHeadingGain = REVERSE_HEADING_GAIN;
                 Actions.runBlocking(
                     drive.actionBuilder(new Pose2d(0, 0, 0))
                             .lineToX(DISTANCE)

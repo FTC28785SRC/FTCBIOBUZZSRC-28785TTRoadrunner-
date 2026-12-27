@@ -492,7 +492,7 @@ public class AprilTagDashboardOpMode extends OpMode implements AprilTagDashboard
      * corners to box. If the cluster metadata cannot be read, the stock library is
      * used and cells are reported whole.
      */
-    static AprilTagLibrary perTagLibrary() {
+    public static AprilTagLibrary perTagLibrary() {
         AprilTagLibrary gameLibrary = AprilTagGameDatabase.getCurrentGameTagLibrary();
         AprilTagLibrary.Builder builder = new AprilTagLibrary.Builder().setAllowOverwrite(true);
         builder.addTags(gameLibrary);

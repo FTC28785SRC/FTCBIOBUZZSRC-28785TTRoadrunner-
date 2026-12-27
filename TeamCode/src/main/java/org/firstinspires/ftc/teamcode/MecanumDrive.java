@@ -54,6 +54,32 @@ import java.util.List;
 
 @Config
 public final class MecanumDrive {
+    /** Tên motor trong Robot Configuration. Mỗi OpMode chỉ lấy các motor cần dùng. */
+    public static final class MotorConfig {
+        public String name;
+
+        private MotorConfig(String name) {
+            this.name = name;
+        }
+
+        public DcMotorEx get(HardwareMap hardwareMap) {
+            return hardwareMap.get(DcMotorEx.class, name);
+        }
+
+        public DcMotorEx tryGet(HardwareMap hardwareMap) {
+            return hardwareMap.tryGet(DcMotorEx.class, name);
+        }
+    }
+
+    public static final MotorConfig LEFT_FRONT = new MotorConfig("leftFront");
+    public static final MotorConfig LEFT_BACK = new MotorConfig("leftBack");
+    public static final MotorConfig RIGHT_BACK = new MotorConfig("rightBack");
+    public static final MotorConfig RIGHT_FRONT = new MotorConfig("rightFront");
+    public static final MotorConfig TURRET = new MotorConfig("turretMotor");
+    public static final MotorConfig INTAKE_1 = new MotorConfig("intake1");
+    public static final MotorConfig INTAKE_2 = new MotorConfig("intake2");
+    public static final MotorConfig SHOOTER = new MotorConfig("shooterMotor");
+
     public static class Params {
         // IMU orientation
         // TODO: fill in these values based on
@@ -71,7 +97,7 @@ public final class MecanumDrive {
 
         // feedforward parameters (in tick units)
         public double kS = 2.116581578224718;
-        public double kV = 0.004487071444954224;
+        public double kV = 0.00448707144495422;
         public double kA = 0;
 
         // hệ số công suất motor cho TeleOp / setDrivePowers (0.8 = giảm 20% để hạn chế sụt pin)
@@ -112,6 +138,10 @@ public final class MecanumDrive {
             new ProfileAccelConstraint(PARAMS.minProfileAccel, PARAMS.maxProfileAccel);
 
     public final DcMotorEx leftFront, leftBack, rightBack, rightFront;
+
+    // Optional additional feedback for reverse trajectories on this drive instance.
+    public double reverseLateralGain;
+    public double reverseHeadingGain;
 
     public final VoltageSensor voltageSensor;
 
@@ -231,10 +261,10 @@ public final class MecanumDrive {
 
         // TODO: make sure your config has motors with these names (or change them)
         //   see https://ftc-docs.firstinspires.org/en/latest/hardware_and_software_configuration/configuring/index.html
-        leftFront = hardwareMap.get(DcMotorEx.class, "leftFront");
-        leftBack = hardwareMap.get(DcMotorEx.class, "leftBack");
-        rightBack = hardwareMap.get(DcMotorEx.class, "rightBack");
-        rightFront = hardwareMap.get(DcMotorEx.class, "rightFront");
+        leftFront = LEFT_FRONT.get(hardwareMap);
+        leftBack = LEFT_BACK.get(hardwareMap);
+        rightBack = RIGHT_BACK.get(hardwareMap);
+        rightFront = RIGHT_FRONT.get(hardwareMap);
 
         leftFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         leftBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
@@ -320,8 +350,15 @@ public final class MecanumDrive {
 
             PoseVelocity2d robotVelRobot = updatePoseEstimate();
 
+            double lateralGain = PARAMS.lateralGain;
+            double headingGain = PARAMS.headingGain;
+            if (txWorldTarget.value().heading.inverse()
+                    .times(txWorldTarget.velocity().value().linearVel).x < 0.0) {
+                lateralGain += reverseLateralGain;
+                headingGain += reverseHeadingGain;
+            }
             PoseVelocity2dDual<Time> command = new HolonomicController(
-                    PARAMS.axialGain, PARAMS.lateralGain, PARAMS.headingGain,
+                    PARAMS.axialGain, lateralGain, headingGain,
                     PARAMS.axialVelGain, PARAMS.lateralVelGain, PARAMS.headingVelGain
             )
                     .compute(txWorldTarget, localizer.getPose(), robotVelRobot);
