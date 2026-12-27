@@ -1,220 +1,201 @@
 package org.firstinspires.ftc.teamcode.turret;
 
-import com.acmerobotics.dashboard.config.Config;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.util.Range;
 
-/** Turret có giới hạn ±270 độ. Quy ước: heading dương = ngược chiều kim đồng hồ (nhìn từ trên). */
-@Config
-public final class TurretMechanism {
-    public static String MOTOR_NAME = "turretMotor";
-    /** Đổi nếu đẩy stick sang PHẢI mà turret quay sang TRÁI. */
-    public static boolean MOTOR_REVERSED = false;
-    /** Đổi thành -1 nếu turret quay theo chiều kim đồng hồ mà heading lại TĂNG. */
-    public static double ENCODER_SIGN = 1.0;
-    /** Số tick cho 1 vòng TURRET = tick của motor x tỉ số truyền ngoài. PHẢI đo lại. */
-    public static double TICKS_PER_TURRET_REVOLUTION = 560;
+import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 
-    public static final double HOME_HEADING_DEGREES = 0.0;
-    public static final double MIN_HEADING_DEGREES = -270.0;
-    public static final double MAX_HEADING_DEGREES = 270.0;
+public class TurretMechanism {
+    // Hysteresis prevents backlash chatter around center: stop at 1.5 deg, resume at 2.5 deg.
+    private static final double STOP_TOLERANCE_DEGREES = 1.5;
+    private static final double START_TOLERANCE_DEGREES = 2.5;
+    private static final double MIN_POWER = 0.08;
+    private static final double MAX_POWER = 0.28;
+    // Ramp power smoothly through zero to reduce gear-tooth slam across backlash.
+    private static final double MAX_SLEW_RATE_PER_SEC = 1.2;
+    private static final double DERIVATIVE_FILTER_ALPHA = 0.4;
+    private static final long MAX_FRAME_AGE_NS = 500_000_000L;
+    private static final long CURRENT_CHECK_INTERVAL_NS = 100_000_000L;
+    private static final int OVER_CURRENT_STRIKES_LIMIT = 3;
 
-    public static double TRACKING_DIRECTION = 1.0;
-    public static double CAMERA_BEARING_OFFSET_DEGREES = 0.0;
-    public static double TRACKING_HEADING_GAIN = 0.50;
-    public static double BEARING_DEADBAND_DEGREES = 1.5;
-    public static double MAX_AUTO_CORRECTION_DEGREES = 15.0;
-    public static double HEADING_TOLERANCE_DEGREES = 1.5;
+    private DcMotorEx turretMotor;
+    private double appliedPower;
+    private double targetPower;
+    private long previousFrameNs;
+    private long lastPowerUpdateNs;
+    private long lastCurrentCheckNs;
+    private int previousId = -1;
+    private int overCurrentStrikes;
+    private boolean overCurrent;
+    private boolean isSettled;
+    // 1.8% motor power per degree of bearing error, bounded between MIN_POWER and MAX_POWER.
+    private double kP = 0.018;
+    private double kD = 0.0015;
+    private double lastError;
+    private double filteredDerivative;
+    private String stopReason = "";
 
-    public static double KP_POWER_PER_DEGREE = 0.006;
-    public static double MIN_AUTO_MOTOR_POWER = 0.08;
-    public static double MAX_AUTO_MOTOR_POWER = 0.20;
-    public static double MAX_MANUAL_MOTOR_POWER = 0.20;
-
-    private final DcMotorEx motor;
-    private boolean calibrated;
-    private int referenceEncoderTicks;
-    private double referenceHeadingDegrees;
-    private double ticksPerRevolution;
-    private double encoderSign;
-    private double targetHeadingDegrees = Double.NaN;
-
-    // Bảo vệ chống quay mất kiểm soát
-    private String fault;
-    private double guardDirection, guardHeading;
-    private long guardTime;
-
-    public TurretMechanism(HardwareMap hardwareMap) {
-        this(hardwareMap.get(DcMotorEx.class, MOTOR_NAME));
+    public void init(HardwareMap hardwareMap) {
+        turretMotor = MecanumDrive.TURRET.get(hardwareMap);
+        turretMotor.setPower(0.0);
+        turretMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        turretMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        appliedPower = 0.0;
+        targetPower = 0.0;
+        previousFrameNs = 0;
+        lastPowerUpdateNs = 0;
+        lastCurrentCheckNs = 0;
+        previousId = -1;
+        overCurrentStrikes = 0;
+        overCurrent = false;
+        isSettled = false;
+        lastError = 0.0;
+        filteredDerivative = 0.0;
+        stopReason = "";
     }
 
-    TurretMechanism(DcMotorEx motor) {
-        this.motor = motor;
-        motor.setPower(0.0);
-        applyDirection();
-        motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        // Không dùng RUN_USING_ENCODER: nếu dây motor/encoder ngược nhau, motor sẽ chạy hết tốc lực.
-        motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+    public double getKP() {
+        return kP;
     }
 
-    private void applyDirection() {
-        motor.setDirection(MOTOR_REVERSED
-                ? DcMotorSimple.Direction.REVERSE
-                : DcMotorSimple.Direction.FORWARD);
+    public void setKP(double newKP) {
+        kP = newKP;
     }
 
-    public boolean isCalibrated() {
-        return calibrated;
+    public double getKD() {
+        return kD;
     }
 
-    /** Trả về null nếu không có lỗi. Lỗi được giữ đến khi chạy lại OpMode. */
-    public String getFault() {
-        return fault;
+    public void setKD(double newKD) {
+        kD = newKD;
     }
 
-    public void zeroHeadingAtCurrentPosition() {
-        double scale = TICKS_PER_TURRET_REVOLUTION;
-        if (calibrated || !(scale > 0.0)) {
-            return;
-        }
-        motor.setPower(0.0);
-        applyDirection();
-        referenceEncoderTicks = motor.getCurrentPosition();
-        referenceHeadingDegrees = HOME_HEADING_DEGREES;
-        ticksPerRevolution = scale;
-        encoderSign = ENCODER_SIGN < 0 ? -1.0 : 1.0;
-        targetHeadingDegrees = HOME_HEADING_DEGREES;
-        calibrated = true;
+    public boolean hasOverCurrentFault() {
+        return overCurrent;
     }
 
-    public void setTargetHeadingDegrees(double headingDegrees) {
-        if (calibrated && Double.isFinite(headingDegrees)) {
-            targetHeadingDegrees = Range.clip(
-                    headingDegrees, MIN_HEADING_DEGREES, MAX_HEADING_DEGREES);
-        }
+    public double getAppliedPower() {
+        return appliedPower;
     }
 
-    public boolean trackBearing(double bearingDegrees) {
-        double current = getCurrentHeadingDegrees();
-        double error = bearingDegrees + CAMERA_BEARING_OFFSET_DEGREES;
-        if (!Double.isFinite(current) || !Double.isFinite(error)) {
-            return false;
-        }
-        if (Math.abs(error) <= BEARING_DEADBAND_DEGREES) {
-            setTargetHeadingDegrees(current);
-            return true;
-        }
-        double correction = Range.clip(TRACKING_DIRECTION * error * TRACKING_HEADING_GAIN,
-                -MAX_AUTO_CORRECTION_DEGREES, MAX_AUTO_CORRECTION_DEGREES);
-        setTargetHeadingDegrees(current + correction);
-        return true;
+    public String getStopReason() {
+        return stopReason;
     }
 
-    public void manualControl(double stickInput) {
-        double current = getCurrentHeadingDegrees();
-        if (!Double.isFinite(current)) {
-            stop();
-            return;
-        }
-        setTargetHeadingDegrees(current);
-        applyPower(current, Range.clip(stickInput, -1.0, 1.0) * MAX_MANUAL_MOTOR_POWER);
+    public void resetTimer() {
+        previousFrameNs = 0;
+        lastPowerUpdateNs = 0;
+        previousId = -1;
+        overCurrentStrikes = 0;
+        targetPower = 0.0;
+        isSettled = false;
+        filteredDerivative = 0.0;
     }
 
-    public void home() {
-        setTargetHeadingDegrees(HOME_HEADING_DEGREES);
-    }
-
-    public void captureCurrentHeading() {
-        stop();
-        setTargetHeadingDegrees(getCurrentHeadingDegrees());
-    }
-
-    public void hold() {
-        // periodic() tiếp tục giữ mục tiêu hiện tại
-    }
-
-    public void periodic() {
-        double current = getCurrentHeadingDegrees();
-        double error = targetHeadingDegrees - current;
-        if (!Double.isFinite(error) || Math.abs(error) <= HEADING_TOLERANCE_DEGREES) {
-            stop();
-            return;
-        }
-        double magnitude = Range.clip(Math.abs(error) * KP_POWER_PER_DEGREE,
-                MIN_AUTO_MOTOR_POWER, MAX_AUTO_MOTOR_POWER);
-        applyPower(current, Math.copySign(magnitude, error));
-    }
-
-    private void applyPower(double current, double power) {
-        if (fault != null || !calibrated
-                || (current >= MAX_HEADING_DEGREES && power > 0.0)
-                || (current <= MIN_HEADING_DEGREES && power < 0.0)) {
-            stop();
-            return;
-        }
-        if (Math.abs(power) < MIN_AUTO_MOTOR_POWER) {
-            guardDirection = 0; // công suất quá nhỏ, không kiểm tra kẹt
-        } else {
-            double direction = Math.signum(power);
-            long now = System.nanoTime();
-            if (direction != guardDirection) {
-                guardDirection = direction;
-                guardHeading = current;
-                guardTime = now;
+    public void update(AprilTagDetection target) {
+        long now = System.nanoTime();
+        if (!overCurrent && appliedPower != 0.0 && now - lastCurrentCheckNs >= CURRENT_CHECK_INTERVAL_NS) {
+            lastCurrentCheckNs = now;
+            if (turretMotor.isOverCurrent()) {
+                overCurrentStrikes++;
+                if (overCurrentStrikes >= OVER_CURRENT_STRIKES_LIMIT) {
+                    overCurrent = true;
+                }
             } else {
-                double moved = (current - guardHeading) * direction;
-                if (moved < -8.0) {
-                    fault = "Encoder đếm ngược chiều: đổi ENCODER_SIGN";
-                } else if (now - guardTime > 700_000_000L) {
-                    if (moved < 1.0) {
-                        fault = "Encoder không đổi: kiểm tra dây encoder, kẹt cơ khí, hoặc tăng MIN power";
-                    }
-                    guardHeading = current;
-                    guardTime = now;
+                overCurrentStrikes = 0;
+            }
+        }
+        if (overCurrent) {
+            stop("Overcurrent fault");
+            return;
+        }
+        if (target == null) {
+            stop("No target tag");
+            return;
+        }
+        if (target.ftcPose == null || !Double.isFinite(target.ftcPose.bearing)) {
+            stop("Target tag has no usable bearing");
+            return;
+        }
+        long frameNs = target.frameAcquisitionNanoTime;
+        if (frameNs <= 0 || now - frameNs > MAX_FRAME_AGE_NS) {
+            stop(frameNs <= 0 ? "Invalid camera frame timestamp" : "Stale camera frame");
+            return;
+        }
+        if (frameNs != previousFrameNs) {
+            int id = target instanceof AprilTagSingleDetection ? ((AprilTagSingleDetection) target).id : -1;
+            double error = target.ftcPose.bearing;
+            double absError = Math.abs(error);
+            long elapsedNs = frameNs - previousFrameNs;
+            if (id == previousId && previousFrameNs != 0
+                    && elapsedNs > 0 && elapsedNs <= MAX_FRAME_AGE_NS) {
+                double rawDerivative = (error - lastError) / (elapsedNs * 1e-9);
+                filteredDerivative = DERIVATIVE_FILTER_ALPHA * rawDerivative
+                        + (1.0 - DERIVATIVE_FILTER_ALPHA) * filteredDerivative;
+            } else {
+                filteredDerivative = 0.0;
+            }
+
+            if (absError <= STOP_TOLERANCE_DEGREES || (isSettled && absError < START_TOLERANCE_DEGREES)) {
+                isSettled = true;
+                targetPower = 0.0;
+                stopReason = "Within angle tolerance";
+            } else {
+                isSettled = false;
+                double rawPower = kP * error + kD * filteredDerivative;
+                if (rawPower == 0.0) {
+                    targetPower = 0.0;
+                    stopReason = "Zero control output (check kP/kD)";
+                } else {
+                    targetPower = Math.abs(rawPower) < MIN_POWER
+                            ? Math.copySign(MIN_POWER, rawPower)
+                            : Range.clip(rawPower, -MAX_POWER, MAX_POWER);
+                    stopReason = "";
                 }
             }
-            if (fault != null) {
-                stop();
-                return;
-            }
+            previousFrameNs = frameNs;
+            previousId = id;
+            lastError = error;
         }
-        motor.setPower(power);
+
+        if (targetPower == 0.0) {
+            lastPowerUpdateNs = now;
+            applyPower(0.0);
+            return;
+        }
+        double dt = lastPowerUpdateNs == 0 ? 0.0 : Range.clip((now - lastPowerUpdateNs) * 1e-9, 0.0, 0.1);
+        lastPowerUpdateNs = now;
+        double maxStep = MAX_SLEW_RATE_PER_SEC * dt;
+        double nextPower = appliedPower + Range.clip(targetPower - appliedPower, -maxStep, maxStep);
+        applyPower(nextPower);
+    }
+
+    private void applyPower(double power) {
+        if (turretMotor == null) {
+            return;
+        }
+        if (appliedPower != power) {
+            if (appliedPower == 0.0 && power != 0.0) {
+                // Avoid tripping on motor startup inrush before the first full check interval.
+                lastCurrentCheckNs = System.nanoTime();
+                overCurrentStrikes = 0;
+            }
+            turretMotor.setPower(power);
+            appliedPower = power;
+        }
+    }
+
+    private void stop(String reason) {
+        stopReason = reason;
+        applyPower(0.0);
+        resetTimer();
     }
 
     public void stop() {
-        motor.setPower(0.0);
-        guardDirection = 0;
-    }
-
-    public double getCurrentHeadingDegrees() {
-        if (!calibrated) {
-            return Double.NaN;
-        }
-        double ticks = (double) motor.getCurrentPosition() - referenceEncoderTicks;
-        return referenceHeadingDegrees + encoderSign * ticks * 360.0 / ticksPerRevolution;
-    }
-
-    public double getTargetHeadingDegrees() {
-        return targetHeadingDegrees;
-    }
-
-    public double getHeadingErrorDegrees() {
-        return targetHeadingDegrees - getCurrentHeadingDegrees();
-    }
-
-    public double getCommandedPower() {
-        return motor.getPower();
-    }
-
-    public boolean isAtTarget() {
-        return Math.abs(getHeadingErrorDegrees()) <= HEADING_TOLERANCE_DEGREES;
-    }
-
-    public boolean isAtTravelLimit() {
-        double heading = getCurrentHeadingDegrees();
-        return heading <= MIN_HEADING_DEGREES || heading >= MAX_HEADING_DEGREES;
+        stop("");
     }
 }

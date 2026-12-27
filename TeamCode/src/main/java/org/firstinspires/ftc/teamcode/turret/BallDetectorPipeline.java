@@ -5,63 +5,86 @@
  * candidate API, threading, and contour gating live in BallBlobPipeline;
  * this class supplies only the HSV color math.
  *
- * HSV ranges and geometry gates were learned from the Limelight track's
- * YOLO model on real match footage (fit_hsv_from_yolo.py).
- * Re-tune on your actual field camera with hsv_tuner.py and copy the
- * constants here if lighting differs.
+ * Defaults are from the Webcam Tuning Guide (1920x1080), with pixel-area
+ * gates scaled by (1280*720)/(1920*1080) = 4/9 for 1280x720.
+ * All bounds below are live-tunable in FTC Dashboard under BallDetectorPipeline.
  *
- * Metrics (vs YOLO truth on the development match video):
- *   yellow: recall 68.7%, precision 39.9%
- *   red   : recall 80.1%, precision 26.0%   (red panels/tape are FP-heavy)
- *   blue  : recall 82.3%, precision 65.5%
- *
- * Typical HSV (OpenCV H 0..180, S/V 0..255):
- *   yellow: H 9..33,   S 90..255,  V 45..238
- *   red   : H 0..15 and 170..180,  S 81..255,  V 45..232
- *   blue  : H 102..128, S 80..255, V 45..247
+ * OpenCV HSV scale: H 0..180, S 0..255, V 0..255.
+ * Red uses two H segments because hue wraps around 0/180.
  */
 package org.firstinspires.ftc.teamcode.turret;
+
+import com.acmerobotics.dashboard.config.Config;
 
 import java.util.List;
 
 import org.opencv.core.Core;
 import org.opencv.core.Mat;
+import org.opencv.core.Rect;
 import org.opencv.core.Scalar;
 import org.opencv.imgproc.Imgproc;
 
+@Config
 public class BallDetectorPipeline extends BallBlobPipeline {
 
     /* ------------------------------------------------------------------
-     * 1) HSV segments (lower/upper per color). Red is matched with two
-     *    segments because its hue wraps through 0.
+     * 1) Live-tunable HSV ranges (OpenCV H 0..180, S/V 0..255).
      * ----------------------------------------------------------------*/
-    private static final Scalar YELLOW_LO = new Scalar(9, 90, 45);
-    private static final Scalar YELLOW_HI = new Scalar(33, 255, 238);
+    public static double YELLOW_H_LO = 9;
+    public static double YELLOW_H_HI = 33;
+    public static double YELLOW_S_LO = 90;
+    public static double YELLOW_S_HI = 255;
+    public static double YELLOW_V_LO = 45;
+    public static double YELLOW_V_HI = 238;
 
-    private static final Scalar RED_LO_A = new Scalar(0, 81, 45);
-    private static final Scalar RED_HI_A = new Scalar(15, 255, 232);
-    private static final Scalar RED_LO_B = new Scalar(170, 81, 45);
-    private static final Scalar RED_HI_B = new Scalar(180, 255, 232);
+    public static double RED_H_LO_A = 0;
+    public static double RED_H_HI_A = 15;
+    public static double RED_H_LO_B = 170;
+    public static double RED_H_HI_B = 180;
+    public static double RED_S_LO = 81;
+    public static double RED_S_HI = 255;
+    public static double RED_V_LO = 45;
+    public static double RED_V_HI = 232;
 
-    private static final Scalar BLUE_LO = new Scalar(102, 80, 45);
-    private static final Scalar BLUE_HI = new Scalar(128, 255, 247);
+    public static double BLUE_H_LO = 102;
+    public static double BLUE_H_HI = 128;
+    public static double BLUE_S_LO = 80;
+    public static double BLUE_S_HI = 255;
+    public static double BLUE_V_LO = 45;
+    public static double BLUE_V_HI = 247;
 
     /* ------------------------------------------------------------------
-     * 2) Shape/size gating (pixels at camera resolution).
-     *    Real balls on the FTC field are small-to-mid and roughly square;
-     *    robot side panels are giant or elongated. Tune for your camera.
+     * 2) Shape/size gates (scaled for 1280x720; for 640x480 multiply 1920x1080
+     *    defaults by 4/27 -> MIN 133, MAX 1778, EXPECT Y 519 / R 622 / B 622).
      * ----------------------------------------------------------------*/
-    private static final int   MIN_AREA_PX  = 400;    // kills speckle patches (scaled for 1280x720 Logitech C270)
-    private static final int   MAX_AREA_PX  = 5333;   // kills big robot panels
-    private static final double MIN_ASPECT  = 0.71;   // near-square balls only
-    private static final double MAX_ASPECT  = 1.4;
-    private static final double MIN_FILL    = 0.5;    // contourArea / rectArea
-    private static final double MAX_FILL    = 1.3;
+    public static int MIN_AREA_PX = 400;
+    public static int MAX_AREA_PX = 5333;
+    public static double MIN_ASPECT = 0.71;
+    public static double MAX_ASPECT = 1.4;
+    public static double MIN_FILL = 0.5;
+    public static double MAX_FILL = 1.3;
 
-    /** Typical real-ball contour area per color (px at camera resolution). */
-    private static final double EXPECT_YELLOW_AREA = 1556;
-    private static final double EXPECT_RED_AREA    = 1867;
-    private static final double EXPECT_BLUE_AREA   = 1867;
+    /** Typical real-ball contour area per color (px at 1280x720). */
+    public static double EXPECT_YELLOW_AREA = 1556;
+    public static double EXPECT_RED_AREA = 1867;
+    public static double EXPECT_BLUE_AREA = 1867;
+
+    /** Draws a center crosshair on the preview so you can read an object's HSV directly. */
+    public static boolean SHOW_CENTER_CROSSHAIR = true;
+
+    private final Mat rgb = new Mat();
+    private final Mat hsv = new Mat();
+    private volatile double[] centerHsv = new double[]{0, 0, 0};
+
+    /** Mean HSV (H 0..180, S 0..255, V 0..255) of a small patch at the center of the latest frame. */
+    public double[] getCenterHsv() {
+        return centerHsv;
+    }
+
+    @Override
+    protected boolean drawCenterCrosshair() {
+        return SHOW_CENTER_CROSSHAIR;
+    }
 
     @Override
     protected double expectArea(BallColor c) {
@@ -74,26 +97,58 @@ public class BallDetectorPipeline extends BallBlobPipeline {
 
     @Override
     protected void findBlobs(Mat input, List<BallBlob> out) {
-        maskAndFind(input, BallColor.YELLOW, YELLOW_LO, YELLOW_HI, null, null, out);
-        maskAndFind(input, BallColor.RED,    RED_LO_A, RED_HI_A, RED_LO_B, RED_HI_B, out);
-        maskAndFind(input, BallColor.BLUE,   BLUE_LO, BLUE_HI, null, null, out);
+        if (input.channels() == 4) {
+            Imgproc.cvtColor(input, rgb, Imgproc.COLOR_RGBA2RGB);
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV);
+        } else {
+            Imgproc.cvtColor(input, hsv, Imgproc.COLOR_RGB2HSV);
+        }
+
+        sampleCenterHsv(hsv);
+
+        maskAndFind(hsv, BallColor.YELLOW,
+                new Scalar(YELLOW_H_LO, YELLOW_S_LO, YELLOW_V_LO),
+                new Scalar(YELLOW_H_HI, YELLOW_S_HI, YELLOW_V_HI),
+                null, null, out);
+        maskAndFind(hsv, BallColor.RED,
+                new Scalar(RED_H_LO_A, RED_S_LO, RED_V_LO),
+                new Scalar(RED_H_HI_A, RED_S_HI, RED_V_HI),
+                new Scalar(RED_H_LO_B, RED_S_LO, RED_V_LO),
+                new Scalar(RED_H_HI_B, RED_S_HI, RED_V_HI),
+                out);
+        maskAndFind(hsv, BallColor.BLUE,
+                new Scalar(BLUE_H_LO, BLUE_S_LO, BLUE_V_LO),
+                new Scalar(BLUE_H_HI, BLUE_S_HI, BLUE_V_HI),
+                null, null, out);
     }
 
-    private void maskAndFind(Mat input, BallColor color, Scalar loA, Scalar hiA,
+    private void sampleCenterHsv(Mat hsvFrame) {
+        if (hsvFrame.cols() < 5 || hsvFrame.rows() < 5) {
+            return;
+        }
+        int size = 10;
+        int x = Math.max(0, hsvFrame.cols() / 2 - size / 2);
+        int y = Math.max(0, hsvFrame.rows() / 2 - size / 2);
+        int w = Math.min(size, hsvFrame.cols() - x);
+        int h = Math.min(size, hsvFrame.rows() - y);
+        Mat patch = hsvFrame.submat(new Rect(x, y, w, h));
+        Scalar mean = Core.mean(patch);
+        patch.release();
+        centerHsv = new double[]{mean.val[0], mean.val[1], mean.val[2]};
+    }
+
+    private void maskAndFind(Mat hsvFrame, BallColor color, Scalar loA, Scalar hiA,
                              Scalar loB, Scalar hiB, List<BallBlob> out) {
-        Mat hsv = new Mat();
-        Imgproc.cvtColor(input, hsv, Imgproc.COLOR_RGB2HSV);
         Mat mask = new Mat();
-        if (loB != null) { // red wrap: union of two masks
+        if (loB != null) { // red wrap: union of two segments
             Mat m2 = new Mat();
-            Core.inRange(hsv, loA, hiA, mask);
-            Core.inRange(hsv, loB, hiB, m2);
+            Core.inRange(hsvFrame, loA, hiA, mask);
+            Core.inRange(hsvFrame, loB, hiB, m2);
             Core.bitwise_or(mask, m2, mask);
             m2.release();
         } else {
-            Core.inRange(hsv, loA, hiA, mask);
+            Core.inRange(hsvFrame, loA, hiA, mask);
         }
-        hsv.release();
         blobsFromMask(mask, color, MIN_AREA_PX, MAX_AREA_PX,
                 MIN_ASPECT, MAX_ASPECT, MIN_FILL, MAX_FILL, out);
     }
