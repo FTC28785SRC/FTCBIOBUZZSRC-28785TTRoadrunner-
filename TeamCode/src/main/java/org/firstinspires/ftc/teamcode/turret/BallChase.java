@@ -1,16 +1,17 @@
-
 package org.firstinspires.ftc.teamcode.turret;
 
 import android.util.Size;
 
+import com.acmerobotics.roadrunner.Pose2d;
+import com.acmerobotics.roadrunner.PoseVelocity2d;
+import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.DcMotor;
-import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.util.ElapsedTime;
 import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
+import org.firstinspires.ftc.teamcode.MecanumDrive;
 import org.firstinspires.ftc.vision.VisionPortal;
 
 import java.util.Arrays;
@@ -43,11 +44,6 @@ public class BallChase extends LinearOpMode {
     public static long PICKUP_DWELL_MS = 600;
     public static double INTAKE_POWER = 1.0;
 
-    private static final String MOTOR_LF = "frontLeft";
-    private static final String MOTOR_RF = "frontRight";
-    private static final String MOTOR_LB = "backLeft";
-    private static final String MOTOR_RB = "backRight";
-
     private enum State {
         SEARCHING,
         CHASING,
@@ -55,7 +51,7 @@ public class BallChase extends LinearOpMode {
         PICKUP
     }
 
-    private DcMotor lf, rf, lb, rb;
+    private MecanumDrive drive;
 
     private State state = State.SEARCHING;
 
@@ -75,21 +71,7 @@ public class BallChase extends LinearOpMode {
 
     @Override
     public void runOpMode() {
-        lf = hardwareMap.get(DcMotor.class, MOTOR_LF);
-        rf = hardwareMap.get(DcMotor.class, MOTOR_RF);
-        lb = hardwareMap.get(DcMotor.class, MOTOR_LB);
-        rb = hardwareMap.get(DcMotor.class, MOTOR_RB);
-        //intake = hardwareMap.tryGet(DcMotor.class, INTAKE);
-
-        lf.setDirection(DcMotorSimple.Direction.REVERSE);
-        lb.setDirection(DcMotorSimple.Direction.FORWARD);
-        rf.setDirection(DcMotorSimple.Direction.FORWARD);
-        rb.setDirection(DcMotorSimple.Direction.REVERSE);
-
-        for (DcMotor motor : new DcMotor[]{lf, rf, lb, rb}) {
-            motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-            motor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        }
+        drive = new MecanumDrive(hardwareMap, new Pose2d(0, 0, 0));
 
         WebcamName webcamName = hardwareMap.tryGet(WebcamName.class, WEBCAM_NAME);
 
@@ -182,10 +164,8 @@ public class BallChase extends LinearOpMode {
             lastSeenTimer.reset();
             lastSeenDist = ((0.15748*3)/yellow.rect.width);
 
-            double turn = Range.clip(yellow.cxNorm * TURN_KP, -MAX_TURN, MAX_TURN);
-            if (Math.abs(turn) < MIN_TURN) {
-                turn = Math.copySign(MIN_TURN, yellow.cxNorm);
-            }
+            double rawTurn = Range.clip(yellow.cxNorm * TURN_KP, -MAX_TURN, MAX_TURN);
+            double turn = Math.abs(rawTurn) < MIN_TURN ? Math.copySign(MIN_TURN, yellow.cxNorm) : rawTurn;
             double fwd = CHASE_FWD_POWER;
 
             state = State.CHASING;
@@ -252,23 +232,11 @@ public class BallChase extends LinearOpMode {
     }
 
     private void drive(double fwd, double strafe, double turn) {
-        double pLf = fwd + strafe + turn;
-        double pRf = fwd - strafe - (turn);
-        double pLb = fwd - strafe + turn;
-        double pRb = fwd + strafe - (turn);
-
-        double largestPower = Math.max(
-                1.0,
-                Math.max(
-                        Math.max(Math.abs(pLf), Math.abs(pRf)),
-                        Math.max(Math.abs(pLb), Math.abs(pRb))
-                )
+        PoseVelocity2d powers = new PoseVelocity2d(
+                new Vector2d(fwd, strafe),
+                turn
         );
-
-        lf.setPower(pLf / largestPower);
-        rf.setPower(pRf / largestPower);
-        lb.setPower(pLb / largestPower);
-        rb.setPower(pRb / largestPower);
+        drive.setDrivePowers(powers);
     }
 
     private void setIntake(double power) {
