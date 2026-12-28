@@ -97,8 +97,8 @@ public final class MecanumDrive {
 
         // feedforward parameters (in tick units)
         public double kS = 2.116581578224718;
-        public double kV = 0.00448707144495422;
-        public double kA = 0;
+        public double kV = 0.00348;
+        public double kA = 0.00075;
 
         // hệ số công suất motor cho TeleOp / setDrivePowers (0.8 = giảm 20% để hạn chế sụt pin)
         public double drivePowerScale = 0.8;
