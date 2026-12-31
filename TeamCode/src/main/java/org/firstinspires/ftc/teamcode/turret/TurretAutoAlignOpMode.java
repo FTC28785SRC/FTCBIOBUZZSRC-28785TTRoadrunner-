@@ -25,16 +25,28 @@ public class TurretAutoAlignOpMode extends OpMode {
 
     private final TurretMechanism turretMechanism = new TurretMechanism();
     private AprilTagProcessor aprilTag;
-    private VisionPortal portal;
+    public VisionPortal portal;
     private int trackedId = -1;
     private int stepIndex;
     private boolean bWasPressed;
+
+    public double fx = 964.925563109;
+    public double fy = 964.925563109;
+    public double cx = 635.030859523;
+    public double cy = 343.251390137;
+    public double k1 = 0.0564851016451;
+    public double k2 = -0.208839941003;
+    public double p1 = 0.00201191469656;
+    public double p2 = -0.00478266525436;
+    public double k3 = 0.165947376877;
+    public double skew = 0.0;
 
     @Override
     public void init() {
         turretMechanism.init(hardwareMap);
         aprilTag = new AprilTagProcessor.Builder()
                 .setTagLibrary(buildTagLibrary())
+                .setLensIntrinsics(fx, fy, cx, cy)
                 .build();
         aprilTag.setDecimation(4f);
         portal = new VisionPortal.Builder()
@@ -45,6 +57,7 @@ public class TurretAutoAlignOpMode extends OpMode {
                 .addProcessor(aprilTag)
                 .build();
         telemetry.addLine("After START the turret automatically aligns to a visible target tag.");
+        telemetry.update();
     }
 
     @Override
@@ -129,6 +142,7 @@ public class TurretAutoAlignOpMode extends OpMode {
         telemetry.addData("kP", "%.5f", turretMechanism.getKP());
         telemetry.addData("kD", "%.5f", turretMechanism.getKD());
         telemetry.addData("Step Size", step);
+        telemetry.addData("FPS", "%.1f", portal.getFps());
     }
 
     private static AprilTagLibrary buildTagLibrary() {
