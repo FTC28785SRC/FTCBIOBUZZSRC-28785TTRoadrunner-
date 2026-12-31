@@ -36,7 +36,7 @@ public class TurretAutoAlignOpMode extends OpMode {
         aprilTag = new AprilTagProcessor.Builder()
                 .setTagLibrary(buildTagLibrary())
                 .build();
-        aprilTag.setDecimation(2f);
+        aprilTag.setDecimation(4f);
         portal = new VisionPortal.Builder()
                 .setCamera(hardwareMap.get(WebcamName.class, "Webcam 1"))
                 .setCameraResolution(new Size(640, 480))
