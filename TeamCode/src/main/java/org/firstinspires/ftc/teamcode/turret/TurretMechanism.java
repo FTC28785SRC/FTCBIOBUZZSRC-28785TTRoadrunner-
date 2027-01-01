@@ -9,13 +9,15 @@ import org.firstinspires.ftc.teamcode.MecanumDrive;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 
+/**
+ * Turret PD controller. Keeps the existing VisionPortal update(AprilTagDetection) API and adds
+ * updateBearing(...) so an EasyOpenCV/OpenFTC AprilTag pipeline can feed the same controller.
+ */
 public class TurretMechanism {
-    // Hysteresis prevents backlash chatter around center: stop at 1.5 deg, resume at 2.5 deg.
     private static final double STOP_TOLERANCE_DEGREES = 1.5;
     private static final double START_TOLERANCE_DEGREES = 2.5;
     private static final double MIN_POWER = 0.08;
     private static final double MAX_POWER = 0.28;
-    // Ramp power smoothly through zero to reduce gear-tooth slam across backlash.
     private static final double MAX_SLEW_RATE_PER_SEC = 1.2;
     private static final double DERIVATIVE_FILTER_ALPHA = 0.4;
     private static final long MAX_FRAME_AGE_NS = 500_000_000L;
@@ -32,7 +34,6 @@ public class TurretMechanism {
     private int overCurrentStrikes;
     private boolean overCurrent;
     private boolean isSettled;
-    // 1.8% motor power per degree of bearing error, bounded between MIN_POWER and MAX_POWER.
     private double kP = 0.018;
     private double kD = 0.0015;
     private double lastError;
@@ -58,33 +59,13 @@ public class TurretMechanism {
         stopReason = "";
     }
 
-    public double getKP() {
-        return kP;
-    }
-
-    public void setKP(double newKP) {
-        kP = newKP;
-    }
-
-    public double getKD() {
-        return kD;
-    }
-
-    public void setKD(double newKD) {
-        kD = newKD;
-    }
-
-    public boolean hasOverCurrentFault() {
-        return overCurrent;
-    }
-
-    public double getAppliedPower() {
-        return appliedPower;
-    }
-
-    public String getStopReason() {
-        return stopReason;
-    }
+    public double getKP() { return kP; }
+    public void setKP(double newKP) { kP = newKP; }
+    public double getKD() { return kD; }
+    public void setKD(double newKD) { kD = newKD; }
+    public boolean hasOverCurrentFault() { return overCurrent; }
+    public double getAppliedPower() { return appliedPower; }
+    public String getStopReason() { return stopReason; }
 
     public void resetTimer() {
         previousFrameNs = 0;
@@ -96,11 +77,36 @@ public class TurretMechanism {
         filteredDerivative = 0.0;
     }
 
+    /** Existing FTC VisionPortal entry point; retained for compatibility with old OpModes. */
     public void update(AprilTagDetection target) {
+        if (target == null) {
+            updateObservation(-1, Double.NaN, 0L, false);
+            return;
+        }
+        if (target.ftcPose == null) {
+            updateObservation(-1, Double.NaN, target.frameAcquisitionNanoTime, true);
+            return;
+        }
+        int id = target instanceof AprilTagSingleDetection
+                ? ((AprilTagSingleDetection) target).id : -1;
+        updateObservation(id, target.ftcPose.bearing, target.frameAcquisitionNanoTime, true);
+    }
+
+    /**
+     * EasyOpenCV entry point. Pass ID, bearing in degrees, and the frame timestamp supplied to
+     * TimestampedOpenCvPipeline.processFrame(). Pass id=-1 when no accepted tag is visible.
+     */
+    public void updateBearing(int id, double bearingDegrees, long frameAcquisitionNanoTime) {
+        updateObservation(id, bearingDegrees, frameAcquisitionNanoTime, id >= 0);
+    }
+
+    private void updateObservation(int id, double bearingDegrees, long frameNs, boolean targetPresent) {
         long now = System.nanoTime();
-        if (!overCurrent && appliedPower != 0.0 && now - lastCurrentCheckNs >= CURRENT_CHECK_INTERVAL_NS) {
+
+        if (!overCurrent && appliedPower != 0.0
+                && now - lastCurrentCheckNs >= CURRENT_CHECK_INTERVAL_NS) {
             lastCurrentCheckNs = now;
-            if (turretMotor.isOverCurrent()) {
+            if (turretMotor != null && turretMotor.isOverCurrent()) {
                 overCurrentStrikes++;
                 if (overCurrentStrikes >= OVER_CURRENT_STRIKES_LIMIT) {
                     overCurrent = true;
@@ -109,30 +115,31 @@ public class TurretMechanism {
                 overCurrentStrikes = 0;
             }
         }
+
         if (overCurrent) {
             stop("Overcurrent fault");
             return;
         }
-        if (target == null) {
+        if (!targetPresent) {
             stop("No target tag");
             return;
         }
-        if (target.ftcPose == null || !Double.isFinite(target.ftcPose.bearing)) {
+        if (!Double.isFinite(bearingDegrees)) {
             stop("Target tag has no usable bearing");
             return;
         }
-        long frameNs = target.frameAcquisitionNanoTime;
-        if (frameNs <= 0 || now - frameNs > MAX_FRAME_AGE_NS) {
-            stop(frameNs <= 0 ? "Invalid camera frame timestamp" : "Stale camera frame");
+        if (frameNs <= 0L || now - frameNs > MAX_FRAME_AGE_NS) {
+            stop(frameNs <= 0L ? "Invalid camera frame timestamp" : "Stale camera frame");
             return;
         }
+
         if (frameNs != previousFrameNs) {
-            int id = target instanceof AprilTagSingleDetection ? ((AprilTagSingleDetection) target).id : -1;
-            double error = target.ftcPose.bearing;
+            double error = bearingDegrees;
             double absError = Math.abs(error);
             long elapsedNs = frameNs - previousFrameNs;
-            if (id == previousId && previousFrameNs != 0
-                    && elapsedNs > 0 && elapsedNs <= MAX_FRAME_AGE_NS) {
+
+            if (id == previousId && previousFrameNs != 0L
+                    && elapsedNs > 0L && elapsedNs <= MAX_FRAME_AGE_NS) {
                 double rawDerivative = (error - lastError) / (elapsedNs * 1e-9);
                 filteredDerivative = DERIVATIVE_FILTER_ALPHA * rawDerivative
                         + (1.0 - DERIVATIVE_FILTER_ALPHA) * filteredDerivative;
@@ -140,7 +147,8 @@ public class TurretMechanism {
                 filteredDerivative = 0.0;
             }
 
-            if (absError <= STOP_TOLERANCE_DEGREES || (isSettled && absError < START_TOLERANCE_DEGREES)) {
+            if (absError <= STOP_TOLERANCE_DEGREES
+                    || (isSettled && absError < START_TOLERANCE_DEGREES)) {
                 isSettled = true;
                 targetPower = 0.0;
                 stopReason = "Within angle tolerance";
@@ -157,6 +165,7 @@ public class TurretMechanism {
                     stopReason = "";
                 }
             }
+
             previousFrameNs = frameNs;
             previousId = id;
             lastError = error;
@@ -167,20 +176,20 @@ public class TurretMechanism {
             applyPower(0.0);
             return;
         }
-        double dt = lastPowerUpdateNs == 0 ? 0.0 : Range.clip((now - lastPowerUpdateNs) * 1e-9, 0.0, 0.1);
+        double dt = lastPowerUpdateNs == 0L
+                ? 0.0
+                : Range.clip((now - lastPowerUpdateNs) * 1e-9, 0.0, 0.1);
         lastPowerUpdateNs = now;
         double maxStep = MAX_SLEW_RATE_PER_SEC * dt;
-        double nextPower = appliedPower + Range.clip(targetPower - appliedPower, -maxStep, maxStep);
+        double nextPower = appliedPower
+                + Range.clip(targetPower - appliedPower, -maxStep, maxStep);
         applyPower(nextPower);
     }
 
     private void applyPower(double power) {
-        if (turretMotor == null) {
-            return;
-        }
+        if (turretMotor == null) return;
         if (appliedPower != power) {
             if (appliedPower == 0.0 && power != 0.0) {
-                // Avoid tripping on motor startup inrush before the first full check interval.
                 lastCurrentCheckNs = System.nanoTime();
                 overCurrentStrikes = 0;
             }
