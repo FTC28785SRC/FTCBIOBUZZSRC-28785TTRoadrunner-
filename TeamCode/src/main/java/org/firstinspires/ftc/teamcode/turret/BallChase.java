@@ -84,6 +84,7 @@ public class BallChase extends LinearOpMode {
         VisionPortal portal = new VisionPortal.Builder()
                 .setCamera(webcamName)
                 .setCameraResolution(new Size(1280, 720))
+                .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
                 .addProcessor(baller)
                 .enableLiveView(true)
                 .build();
